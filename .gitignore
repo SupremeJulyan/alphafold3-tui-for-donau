@@ -12,3 +12,5 @@ jobs/*/
 !jobs/.gitkeep
 *.log
 .DS_Store
+.offline-wheelhouse/
+.submit_case_tmp.py
