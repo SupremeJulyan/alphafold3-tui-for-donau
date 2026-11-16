@@ -1,0 +1,141 @@
+"""Job and entity models shared by TUI and submitter."""
+
+from __future__ import annotations
+
+import re
+import string
+from enum import Enum
+from typing import Any, Dict, List, Optional, Union
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class EntityType(str, Enum):
+    PROTEIN = "protein"
+    DNA = "dna"
+    RNA = "rna"
+    LIGAND = "ligand"
+    CCD_CODE = "ccd_code"
+    ION = "ion"
+
+
+class EntitySpec(BaseModel):
+    """One molecular entity as edited in the TUI."""
+
+    entity_type: EntityType
+    sequence: str = ""
+    copies: int = Field(default=1, ge=1, le=64)
+    # Ligand: CCD code (without CCD_ prefix) or SMILES
+    ccd_code: str = ""
+    smiles: str = ""
+    # Optional custom MSA (advanced). When set, submitter disables data pipeline.
+    unpaired_msa: Optional[str] = None
+    paired_msa: Optional[str] = None
+
+    @field_validator("sequence")
+    @classmethod
+    def _strip_seq(cls, v: str) -> str:
+        return re.sub(r"\s+", "", v or "").upper()
+
+    @field_validator("ccd_code")
+    @classmethod
+    def _norm_ccd(cls, v: str) -> str:
+        v = (v or "").strip().upper()
+        if v.startswith("CCD_"):
+            v = v[4:]
+        return v
+
+    def label(self) -> str:
+        if self.entity_type == EntityType.CCD_CODE:
+            return f"ccd:{self.ccd_code or '?'} x{self.copies}"
+        if self.entity_type == EntityType.LIGAND:
+            tip = self.ccd_code or (self.smiles[:24] + "…" if len(self.smiles) > 24 else self.smiles)
+            return f"ligand:{tip} x{self.copies}"
+        if self.entity_type == EntityType.ION:
+            return f"ion:{self.ccd_code or '?'} x{self.copies}"
+        seq = self.sequence
+        preview = seq if len(seq) <= 20 else seq[:17] + "…"
+        return f"{self.entity_type.value}:{preview} ({len(seq)}aa) x{self.copies}"
+
+    def token_estimate(self) -> int:
+        """Rough token count (protein/DNA/RNA = length; ligand/ion ≈ 1 per copy)."""
+        if self.entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA):
+            return len(self.sequence) * self.copies
+        # Ligand atom count unknown without CCD; count 1 token/copy as floor.
+        return max(1, self.copies)
+
+
+class DsubResources(BaseModel):
+    name: str = "af3"
+    queue: str = "q_app_cache"
+    nprocs: int = 576
+    nnodes: int = 1
+    stdout: str = "af3_out_%J.log"
+    stderr: str = "af3_err_%J.log"
+
+
+class JobSpec(BaseModel):
+    """Full job description before materializing files."""
+
+    name: str = "af3_job"
+    entities: List[EntitySpec] = Field(default_factory=list)
+    model_seeds: List[int] = Field(default_factory=list)
+    run_data_pipeline: bool = True
+    run_inference: bool = True
+    # Extra flag overrides keyed by flag name (see run_alphafold_flags.yaml)
+    flag_overrides: Dict[str, Any] = Field(default_factory=dict)
+    dsub: DsubResources = Field(default_factory=DsubResources)
+    model_dir: Optional[str] = None
+    dialect: str = "alphafold3"
+    version: int = 1
+
+    @field_validator("name")
+    @classmethod
+    def _sanitize_name(cls, v: str) -> str:
+        v = (v or "af3_job").strip()
+        v = re.sub(r"[^\w.\-]+", "_", v)
+        return v[:120] or "af3_job"
+
+    @model_validator(mode="after")
+    def _pipeline_vs_msa(self) -> "JobSpec":
+        has_msa = any(
+            e.unpaired_msa or e.paired_msa for e in self.entities
+        )
+        if has_msa:
+            self.run_data_pipeline = False
+        return self
+
+    def ensure_seed(self) -> None:
+        if not self.model_seeds:
+            import random
+
+            self.model_seeds = [random.randint(1, 2**31 - 1)]
+
+    def total_tokens(self) -> int:
+        return sum(e.token_estimate() for e in self.entities)
+
+    def has_custom_msa(self) -> bool:
+        return any(e.unpaired_msa or e.paired_msa for e in self.entities)
+
+
+def chain_ids(n: int) -> List[str]:
+    """Reverse-spreadsheet style IDs: A..Z, AA, BA, ..."""
+    if n <= 0:
+        return []
+    letters = string.ascii_uppercase
+    out: List[str] = []
+    i = 0
+    while len(out) < n:
+        if i < 26:
+            out.append(letters[i])
+        else:
+            # AA, BA, CA, ... then AB, BB, ...
+            idx = i - 26
+            first = letters[idx % 26]
+            second = letters[idx // 26]
+            out.append(first + second)
+        i += 1
+    return out
+
+
+EntityUnion = Union[EntitySpec]

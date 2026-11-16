@@ -1,0 +1,169 @@
+"""Job working directories and metadata."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from af3_tui.backend.config import load_defaults
+from af3_tui.backend.json_builder import write_af3_json
+from af3_tui.backend.models import JobSpec
+from af3_tui.backend.script import write_job_run_sh
+from af3_tui.paths import default_jobs_root, project_root
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^\w.\-]+", "_", name).strip("_")
+    return (s or "job")[:80]
+
+
+class JobStore:
+    def __init__(self, root: Optional[Path] = None) -> None:
+        defaults = load_defaults()
+        rel = defaults.get("jobs_root") or "jobs"
+        self.root = Path(root) if root else (project_root() / rel)
+        if not self.root.is_absolute():
+            self.root = project_root() / self.root
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def create_job_dir(self, spec: JobSpec) -> Path:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{_slug(spec.name)}_{uuid.uuid4().hex[:6]}"
+        job_dir = self.root / job_id
+        (job_dir / "input").mkdir(parents=True)
+        (job_dir / "output").mkdir(parents=True)
+        (job_dir / "local_af3_tmp").mkdir(parents=True)
+        return job_dir
+
+    def materialize(self, spec: JobSpec, job_dir: Optional[Path] = None) -> Path:
+        """Write input JSON, job_run.sh, and meta.json under job_dir."""
+        job_dir = job_dir or self.create_job_dir(spec)
+        json_name = f"{spec.name}.json"
+        json_rel = f"./input/{json_name}"
+        json_path = job_dir / "input" / json_name
+        write_af3_json(spec, json_path)
+
+        write_job_run_sh(
+            spec,
+            job_dir / "job_run.sh",
+            json_path=json_rel,
+            output_dir="./output",
+            tmp_base="./local_af3_tmp",
+        )
+
+        meta = {
+            "job_id": job_dir.name,
+            "name": spec.name,
+            "created_at": _utc_now(),
+            "status": "prepared",
+            "dsub_job_id": None,
+            "spec": spec.model_dump(mode="json"),
+            "paths": {
+                "job_dir": str(job_dir),
+                "json": str(json_path),
+                "script": str(job_dir / "job_run.sh"),
+                "output": str(job_dir / "output"),
+            },
+        }
+        self.write_meta(job_dir, meta)
+        return job_dir
+
+    def save_draft(self, spec: JobSpec) -> Path:
+        """Persist a named draft in the local job history."""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{_slug(spec.name)}_{uuid.uuid4().hex[:6]}"
+        job_dir = self.root / job_id
+        job_dir.mkdir(parents=True)
+        self.write_meta(
+            job_dir,
+            {
+                "job_id": job_id,
+                "name": spec.name,
+                "created_at": _utc_now(),
+                "status": "saved_draft",
+                "dsub_job_id": None,
+                "spec": spec.model_dump(mode="json"),
+                "paths": {},
+            },
+        )
+        return job_dir
+
+    def write_meta(self, job_dir: Path, meta: Dict[str, Any]) -> None:
+        path = job_dir / "meta.json"
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+            f.write("\n")
+
+    def read_meta(self, job_dir: Path) -> Dict[str, Any]:
+        path = job_dir / "meta.json"
+        if not path.is_file():
+            return {"job_id": job_dir.name, "status": "unknown"}
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def update_status(
+        self,
+        job_dir: Path,
+        status: str,
+        *,
+        dsub_job_id: Optional[str] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        meta = self.read_meta(job_dir)
+        meta["status"] = status
+        meta["updated_at"] = _utc_now()
+        if dsub_job_id is not None:
+            meta["dsub_job_id"] = dsub_job_id
+        if extra:
+            meta.update(extra)
+        self.write_meta(job_dir, meta)
+        return meta
+
+    def list_jobs(self) -> List[Dict[str, Any]]:
+        jobs: List[Dict[str, Any]] = []
+        if not self.root.is_dir():
+            return jobs
+        for child in sorted(self.root.iterdir(), reverse=True):
+            if child.is_dir() and (child / "meta.json").is_file():
+                jobs.append(self.read_meta(child))
+        return jobs
+
+    def rename_job(self, job_id: str, name: str) -> Dict[str, Any]:
+        """Rename one stored job and keep its reusable spec in sync."""
+        job_dir = self._stored_job_dir(job_id)
+        if not name.strip():
+            raise ValueError("Job name cannot be empty")
+        meta = self.read_meta(job_dir)
+        normalized_name = JobSpec(name=name).name
+        meta["name"] = normalized_name
+        if isinstance(meta.get("spec"), dict):
+            meta["spec"]["name"] = normalized_name
+        self.write_meta(job_dir, meta)
+        return meta
+
+    def delete_job(self, job_id: str) -> None:
+        """Permanently remove one confirmed job directory from local history."""
+        job_dir = self._stored_job_dir(job_id)
+        shutil.rmtree(job_dir)
+
+    def _stored_job_dir(self, job_id: str) -> Path:
+        if not job_id or Path(job_id).name != job_id or job_id in {".", ".."}:
+            raise ValueError("Invalid job ID")
+        job_dir = self.job_dir_for(job_id)
+        if job_dir.resolve().parent != self.root.resolve():
+            raise ValueError("Job path is outside the job store")
+        if not (job_dir / "meta.json").is_file():
+            raise FileNotFoundError(f"Job not found: {job_id}")
+        return job_dir
+
+    def job_dir_for(self, job_id: str) -> Path:
+        return self.root / job_id

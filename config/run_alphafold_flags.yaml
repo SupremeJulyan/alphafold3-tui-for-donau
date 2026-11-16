@@ -1,0 +1,137 @@
+# Extensible run_alphafold CLI flag registry.
+# Add a new flag here to surface it in Advanced UI and job_run.sh without code changes.
+#
+# Fields:
+#   name: CLI flag name (without leading --)
+#   type: bool | str | int | float | enum | list
+#   default: default value (null = omit from argv unless overridden)
+#   group: core | pipeline | device | tuning | output
+#   ui_visible: show in Advanced form
+#   required: always pass when true
+#   enum_values: for type=enum
+#   help: short description
+#   deprecated: hide from UI but still accept overrides
+
+flags:
+  - name: json_path
+    type: str
+    default: null
+    group: core
+    ui_visible: false
+    required: true
+    help: Path to input JSON (set by submitter)
+
+  - name: output_dir
+    type: str
+    default: null
+    group: core
+    ui_visible: false
+    required: true
+    help: Output directory (set by submitter)
+
+  - name: model_dir
+    type: str
+    default: null
+    group: core
+    ui_visible: true
+    required: true
+    help: Model / weights directory
+
+  - name: cpu_device
+    type: str
+    default: localhost:0
+    group: device
+    ui_visible: true
+    help: CPU device string for this binary build
+
+  - name: run_data_pipeline
+    type: bool
+    default: true
+    group: pipeline
+    ui_visible: true
+    help: Run MSA / template data pipeline
+
+  - name: run_inference
+    type: bool
+    default: true
+    group: pipeline
+    ui_visible: true
+    help: Run structure inference
+
+  - name: db_dir
+    type: list
+    default: null
+    group: pipeline
+    ui_visible: true
+    help: Database directories (repeatable)
+
+  - name: jackhmmer_n_cpu
+    type: int
+    default: null
+    group: pipeline
+    ui_visible: true
+    help: CPUs for Jackhmmer
+
+  - name: nhmmer_n_cpu
+    type: int
+    default: null
+    group: pipeline
+    ui_visible: true
+    help: CPUs for Nhmmer
+
+  - name: max_template_date
+    type: str
+    default: null
+    group: pipeline
+    ui_visible: true
+    help: Max PDB template date YYYY-MM-DD
+
+  - name: num_diffusion_samples
+    type: int
+    default: null
+    group: tuning
+    ui_visible: true
+    help: Number of diffusion samples
+
+  - name: flash_attention_implementation
+    type: enum
+    default: null
+    enum_values: [triton, cudnn, xla]
+    group: tuning
+    ui_visible: true
+    help: Flash attention backend
+
+  - name: buckets
+    type: list
+    default: null
+    group: tuning
+    ui_visible: false
+    help: Compilation bucket sizes
+
+  - name: save_embeddings
+    type: bool
+    default: null
+    group: output
+    ui_visible: true
+    help: Save trunk embeddings
+
+  - name: jax_compilation_cache_dir
+    type: str
+    default: null
+    group: tuning
+    ui_visible: true
+    help: JAX compilation cache directory
+
+  - name: gpu_device
+    type: int
+    default: null
+    group: device
+    ui_visible: true
+    help: GPU device index (GPU builds)
+
+  - name: use_cpu
+    type: bool
+    default: null
+    group: device
+    ui_visible: true
+    help: Force CPU backend if supported

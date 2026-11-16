@@ -1,0 +1,62 @@
+# Default paths and Donau (dsub) resources. Override in Advanced or env.
+model_dir: /home/share/zhuyuan/c2_tests/AF3_test/dist
+af3_exec: ""  # empty => ${model_dir}/run_alphafold
+jobs_root: jobs
+
+module:
+  use: /work_ssd/software/modulefile/modules
+  load: AlphaFold3/1.0
+
+dsub:
+  name: af3
+  queue: q_app_cache
+  nprocs: 576
+  nnodes: 1
+  stdout: af3_out_%J.log
+  stderr: af3_err_%J.log
+  binary: /opt/batch/cli/bin/dsub
+
+# Core run_alphafold flag defaults (merged with run_alphafold_flags.yaml)
+flags:
+  cpu_device: localhost:0
+  run_data_pipeline: true
+  run_inference: true
+
+json:
+  dialect: alphafold3
+  version: 1
+
+# Common CCD ligands shown in the TUI picker (Server-compatible subset + extras)
+ligand_ccd_choices:
+  - ATP
+  - ADP
+  - AMP
+  - GTP
+  - GDP
+  - FAD
+  - NAD
+  - NAP
+  - NDP
+  - HEM
+  - HEC
+  - PLM
+  - OLA
+  - MYR
+  - CIT
+  - CLA
+  - CHL
+  - BCL
+  - BCB
+  - IPT
+
+ion_choices:
+  - MG
+  - ZN
+  - CL
+  - CA
+  - NA
+  - MN
+  - K
+  - FE
+  - CU
+  - CO

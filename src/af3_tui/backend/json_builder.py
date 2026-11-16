@@ -1,0 +1,337 @@
+"""Build alphafold3 dialect JSON from JobSpec; import Server JSON."""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+from af3_tui.backend.models import (
+    EntitySpec,
+    EntityType,
+    JobSpec,
+    chain_ids,
+)
+
+
+def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
+    """Serialize JobSpec to alphafold3 input dict (no MSA unless provided)."""
+    if not spec.entities:
+        raise ValueError("Job has no entities")
+    spec.ensure_seed()
+
+    sequences: List[Dict[str, Any]] = []
+    id_iter = iter(chain_ids(sum(e.copies for e in spec.entities) + 8))
+
+    for ent in spec.entities:
+        ids = [next(id_iter) for _ in range(ent.copies)]
+        chain_id: Union[str, List[str]] = ids[0] if len(ids) == 1 else ids
+
+        if ent.entity_type == EntityType.PROTEIN:
+            if len(ent.sequence) < 1:
+                raise ValueError("Protein sequence is empty")
+            body: Dict[str, Any] = {
+                "id": chain_id,
+                "sequence": ent.sequence,
+            }
+            if ent.unpaired_msa is not None:
+                body["unpairedMsa"] = ent.unpaired_msa
+            if ent.paired_msa is not None:
+                body["pairedMsa"] = ent.paired_msa
+            sequences.append({"protein": body})
+
+        elif ent.entity_type == EntityType.DNA:
+            if not ent.sequence:
+                raise ValueError("DNA sequence is empty")
+            body = {"id": chain_id, "sequence": ent.sequence}
+            sequences.append({"dna": body})
+
+        elif ent.entity_type == EntityType.RNA:
+            if not ent.sequence:
+                raise ValueError("RNA sequence is empty")
+            body = {"id": chain_id, "sequence": ent.sequence}
+            sequences.append({"rna": body})
+
+        elif ent.entity_type in (EntityType.LIGAND, EntityType.CCD_CODE):
+            body = {"id": chain_id}
+            if ent.smiles:
+                body["smiles"] = ent.smiles
+            elif ent.ccd_code:
+                body["ccdCodes"] = [ent.ccd_code]
+            else:
+                raise ValueError("Ligand needs CCD code or SMILES")
+            sequences.append({"ligand": body})
+
+        elif ent.entity_type == EntityType.ION:
+            if not ent.ccd_code:
+                raise ValueError("Ion needs a CCD code (e.g. MG)")
+            body = {"id": chain_id, "ccdCodes": [ent.ccd_code]}
+            sequences.append({"ligand": body})
+
+        else:
+            raise ValueError(f"Unknown entity type: {ent.entity_type}")
+
+    return {
+        "name": spec.name,
+        "modelSeeds": list(spec.model_seeds),
+        "sequences": sequences,
+        "dialect": spec.dialect,
+        "version": spec.version,
+    }
+
+
+def write_af3_json(spec: JobSpec, path: Path) -> Path:
+    data = build_af3_dict(spec)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    return path
+
+
+def _server_entity_to_specs(item: Dict[str, Any]) -> List[EntitySpec]:
+    """Convert one alphafoldserver sequence entry to EntitySpec list."""
+    if "proteinChain" in item:
+        pc = item["proteinChain"]
+        return [
+            EntitySpec(
+                entity_type=EntityType.PROTEIN,
+                sequence=pc.get("sequence", ""),
+                copies=int(pc.get("count", 1)),
+                unpaired_msa=pc.get("unpairedMsa"),
+            )
+        ]
+    if "dnaSequence" in item:
+        d = item["dnaSequence"]
+        return [
+            EntitySpec(
+                entity_type=EntityType.DNA,
+                sequence=d.get("sequence", ""),
+                copies=int(d.get("count", 1)),
+            )
+        ]
+    if "rnaSequence" in item:
+        r = item["rnaSequence"]
+        return [
+            EntitySpec(
+                entity_type=EntityType.RNA,
+                sequence=r.get("sequence", ""),
+                copies=int(r.get("count", 1)),
+            )
+        ]
+    if "ligand" in item:
+        lig = item["ligand"]
+        code = str(lig.get("ligand", "")).replace("CCD_", "")
+        return [
+            EntitySpec(
+                entity_type=EntityType.LIGAND,
+                ccd_code=code,
+                copies=int(lig.get("count", 1)),
+            )
+        ]
+    if "ion" in item:
+        ion = item["ion"]
+        return [
+            EntitySpec(
+                entity_type=EntityType.ION,
+                ccd_code=str(ion.get("ion", "")).upper(),
+                copies=int(ion.get("count", 1)),
+            )
+        ]
+    raise ValueError(f"Unsupported Server entity keys: {list(item.keys())}")
+
+
+def import_server_job(data: Union[Dict[str, Any], List[Any]]) -> JobSpec:
+    """Convert alphafoldserver JSON (dict or top-level list) to JobSpec."""
+    if isinstance(data, list):
+        if not data:
+            raise ValueError("Empty Server JSON list")
+        if len(data) > 1:
+            # Take first job; caller can split later
+            data = data[0]
+        else:
+            data = data[0]
+    if not isinstance(data, dict):
+        raise ValueError("Server JSON job must be an object")
+
+    name = str(data.get("name") or "imported_job")
+    seeds_raw = data.get("modelSeeds") or []
+    seeds: List[int] = []
+    for s in seeds_raw:
+        seeds.append(int(s))
+    if not seeds:
+        seeds = [random.randint(1, 2**31 - 1)]
+
+    entities: List[EntitySpec] = []
+    for item in data.get("sequences") or []:
+        entities.extend(_server_entity_to_specs(item))
+
+    return JobSpec(
+        name=name,
+        entities=entities,
+        model_seeds=seeds,
+        run_data_pipeline=not any(e.unpaired_msa for e in entities),
+        dialect="alphafold3",
+        version=1,
+    )
+
+
+def import_any_json(path: Path) -> JobSpec:
+    """Load AF3 or Server JSON file into JobSpec."""
+    with path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    if isinstance(data, list):
+        return import_server_job(data)
+
+    if isinstance(data, dict) and data.get("dialect") == "alphafoldserver":
+        return import_server_job(data)
+
+    if isinstance(data, dict) and (
+        data.get("dialect") == "alphafold3" or "sequences" in data
+    ):
+        return _af3_dict_to_jobspec(data)
+
+    # Heuristic: top-level list already handled; bare server object without dialect
+    if isinstance(data, dict) and any(
+        k in str(data.get("sequences", [{}])[0]) if data.get("sequences") else False
+        for k in ()
+    ):
+        return import_server_job(data)
+
+    if isinstance(data, dict) and data.get("sequences"):
+        first = data["sequences"][0]
+        if any(k in first for k in ("proteinChain", "dnaSequence", "rnaSequence")):
+            return import_server_job(data)
+        return _af3_dict_to_jobspec(data)
+
+    raise ValueError(f"Unrecognized JSON format: {path}")
+
+
+def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
+    entities: List[EntitySpec] = []
+    for item in data.get("sequences") or []:
+        if "protein" in item:
+            p = item["protein"]
+            ids = p.get("id")
+            copies = len(ids) if isinstance(ids, list) else 1
+            entities.append(
+                EntitySpec(
+                    entity_type=EntityType.PROTEIN,
+                    sequence=p.get("sequence", ""),
+                    copies=copies,
+                    unpaired_msa=p.get("unpairedMsa"),
+                    paired_msa=p.get("pairedMsa"),
+                )
+            )
+        elif "dna" in item:
+            d = item["dna"]
+            ids = d.get("id")
+            copies = len(ids) if isinstance(ids, list) else 1
+            entities.append(
+                EntitySpec(
+                    entity_type=EntityType.DNA,
+                    sequence=d.get("sequence", ""),
+                    copies=copies,
+                )
+            )
+        elif "rna" in item:
+            r = item["rna"]
+            ids = r.get("id")
+            copies = len(ids) if isinstance(ids, list) else 1
+            entities.append(
+                EntitySpec(
+                    entity_type=EntityType.RNA,
+                    sequence=r.get("sequence", ""),
+                    copies=copies,
+                )
+            )
+        elif "ligand" in item:
+            lig = item["ligand"]
+            ids = lig.get("id")
+            copies = len(ids) if isinstance(ids, list) else 1
+            ccd = ""
+            smiles = ""
+            codes = lig.get("ccdCodes") or []
+            if codes:
+                ccd = codes[0]
+            if lig.get("smiles"):
+                smiles = lig["smiles"]
+            # Treat single-atom-ish common ions as ion entity for UI
+            ion_set = {"MG", "ZN", "CL", "CA", "NA", "MN", "K", "FE", "CU", "CO"}
+            if ccd.upper() in ion_set and not smiles:
+                entities.append(
+                    EntitySpec(
+                        entity_type=EntityType.ION,
+                        ccd_code=ccd,
+                        copies=copies,
+                    )
+                )
+            else:
+                entities.append(
+                    EntitySpec(
+                        entity_type=EntityType.LIGAND,
+                        ccd_code=ccd,
+                        smiles=smiles,
+                        copies=copies,
+                    )
+                )
+        else:
+            raise ValueError(f"Unsupported AF3 sequence entry: {item.keys()}")
+
+    seeds = [int(s) for s in (data.get("modelSeeds") or [1])]
+    return JobSpec(
+        name=str(data.get("name") or "imported"),
+        entities=entities,
+        model_seeds=seeds,
+        run_data_pipeline=not any(e.unpaired_msa or e.paired_msa for e in entities),
+        dialect=str(data.get("dialect") or "alphafold3"),
+        version=int(data.get("version") or 1),
+    )
+
+
+def parse_fasta(text: str) -> List[tuple]:
+    """Return list of (header, sequence) from FASTA text. Bare sequence => one entry."""
+    text = text.strip()
+    if not text:
+        return []
+    if not text.startswith(">"):
+        seq = "".join(text.split())
+        return [("seq", seq)]
+    entries: List[tuple] = []
+    header = "seq"
+    chunks: List[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if chunks:
+                entries.append((header, "".join(chunks)))
+            header = line[1:].strip() or "seq"
+            chunks = []
+        else:
+            chunks.append("".join(line.split()))
+    if chunks:
+        entries.append((header, "".join(chunks)))
+    return entries
+
+
+def guess_polymer_type(sequence: str) -> EntityType:
+    s = sequence.upper()
+    dna = set("ACGT")
+    rna = set("ACGU")
+    aa = set("ACDEFGHIKLMNPQRSTVWY")
+    chars = set(s)
+    if chars and chars <= dna and "U" not in chars:
+        # Could still be protein with only ACGT — prefer protein if long atypical
+        if chars <= dna and len(s) >= 4 and all(c in dna for c in s):
+            # Heuristic: if only ACGT and no other AA letters, treat as DNA
+            if chars <= dna:
+                return EntityType.DNA
+    if chars and chars <= rna and "T" not in chars and "U" in chars:
+        return EntityType.RNA
+    if chars and chars <= aa:
+        return EntityType.PROTEIN
+    return EntityType.PROTEIN
