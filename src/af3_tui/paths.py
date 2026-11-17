@@ -28,4 +28,4 @@ def templates_dir() -> Path:
 
 
 def default_jobs_root() -> Path:
-    return project_root() / "jobs"
+    return Path.home() / ".af3_jobs"

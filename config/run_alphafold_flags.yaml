@@ -46,7 +46,7 @@ flags:
 
   - name: run_data_pipeline
     type: bool
-    default: true
+    default: null
     group: pipeline
     ui_visible: true
     help: Run MSA / template data pipeline

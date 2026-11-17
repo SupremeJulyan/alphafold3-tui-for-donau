@@ -23,11 +23,6 @@ if ! "$PYTHON_BIN" -c 'import textual, pydantic, yaml' >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ -e "$LAUNCHER" || -L "$LAUNCHER" ]] && ! grep -Fqx "# Project: $PROJECT_ROOT" "$LAUNCHER" 2>/dev/null; then
-  echo "Refusing to overwrite an existing command: $LAUNCHER" >&2
-  exit 1
-fi
-
 mkdir -p "$BIN_DIR"
 {
   printf '#!/usr/bin/env bash\n'

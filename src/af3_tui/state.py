@@ -12,7 +12,7 @@ def new_job_spec() -> JobSpec:
     return JobSpec(
         name="af3_job",
         entities=[],
-        run_data_pipeline=True,
+        run_data_pipeline=None,
         run_inference=True,
         model_dir=defaults.get("model_dir"),
         dialect=(defaults.get("json") or {}).get("dialect", "alphafold3"),

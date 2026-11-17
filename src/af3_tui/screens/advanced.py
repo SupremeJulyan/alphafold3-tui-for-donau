@@ -1,4 +1,4 @@
-"""Advanced settings: pipeline, seeds, MSA, flags, dsub."""
+"""Advanced settings: pipeline, flags, dsub, and job storage."""
 
 from __future__ import annotations
 
@@ -17,12 +17,21 @@ from textual.widgets import (
     Input,
     Label,
     Static,
-    TextArea,
 )
 
+from af3_tui.backend.config import load_defaults, save_jobs_root
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import import_any_json
 from af3_tui.backend.models import JobSpec
+from af3_tui.paths import default_jobs_root
+from af3_tui.path_input import PathAutocompleteInput
+
+
+class AdvancedCheckbox(Checkbox):
+    BINDINGS = [
+        Binding("space", "toggle_button", show=False),
+        Binding("enter", "toggle_button", show=False),
+    ]
 
 
 class AdvancedScreen(Screen):
@@ -42,33 +51,33 @@ class AdvancedScreen(Screen):
         super().__init__()
         self.job = job
         self.registry = FlagRegistry.from_config()
+        self._initial_pipeline_selection = job.effective_run_data_pipeline
+        self._initial_pipeline_inference = job.inferred_run_data_pipeline
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="adv_body"):
             yield Static("Advanced settings")
-            yield Static("Pipeline / seeds", classes="section")
-            yield Checkbox(
+            yield Static("Pipeline", classes="section")
+            yield AdvancedCheckbox(
                 "Run data pipeline (MSA/templates)",
-                value=self.job.run_data_pipeline,
+                value=self.job.effective_run_data_pipeline,
                 id="run_pipeline",
             )
-            yield Checkbox(
+            yield AdvancedCheckbox(
                 "Run inference",
                 value=self.job.run_inference,
                 id="run_inference",
             )
-            yield Label("Model seeds (comma-separated ints; empty = random on submit)")
-            seeds = ",".join(str(s) for s in self.job.model_seeds)
-            yield Input(value=seeds, id="seeds", placeholder="e.g. 1,2")
-            yield Label("Model dir")
-            yield Input(value=self.job.model_dir or "", id="model_dir")
 
-            yield Static("Custom MSA (entity 0 unpaired; disables pipeline)", classes="section")
-            msa0 = ""
-            if self.job.entities and self.job.entities[0].unpaired_msa:
-                msa0 = self.job.entities[0].unpaired_msa or ""
-            yield TextArea(msa0, id="msa_text")
+            defaults = load_defaults()
+            jobs_root = self.job.jobs_root or defaults.get("jobs_root") or default_jobs_root()
+            yield Static("Job storage", classes="section")
+            yield Label("Jobs directory")
+            yield PathAutocompleteInput(value=str(jobs_root), id="jobs_root")
+
+            yield Label("Model dir")
+            yield PathAutocompleteInput(value=self.job.model_dir or "", id="model_dir")
 
             yield Static("DSUB resources", classes="section")
             with Horizontal(classes="row"):
@@ -112,13 +121,21 @@ class AdvancedScreen(Screen):
                     yield Input(value=val, id=wid, placeholder="leave empty to omit")
 
             yield Static("Import JSON", classes="section")
-            yield Label("Path to alphafold3 or AlphaFold Server JSON")
-            yield Input(id="import_path", placeholder="/path/to/job.json")
+            yield Button("Upload JSON", id="btn_import")
+            with VerticalScroll(id="import_form"):
+                yield Label("Path to alphafold3 or AlphaFold Server JSON")
+                yield PathAutocompleteInput(id="import_path", placeholder="/path/to/job.json")
+                with Horizontal(classes="row"):
+                    yield Button("Confirm", id="btn_import_confirm", variant="primary")
+                    yield Button("Cancel", id="btn_import_cancel")
+
             with Horizontal(classes="row"):
-                yield Button("Import JSON", id="btn_import")
                 yield Button("Save & back", id="btn_save", variant="success")
                 yield Button("Cancel", id="btn_cancel")
         yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#import_form").display = False
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_save":
@@ -126,33 +143,48 @@ class AdvancedScreen(Screen):
         elif event.button.id == "btn_cancel":
             self.app.pop_screen()
         elif event.button.id == "btn_import":
+            self.query_one("#import_form").display = True
+            self.query_one("#import_path", Input).focus()
+        elif event.button.id == "btn_import_cancel":
+            self.query_one("#import_path", Input).value = ""
+            self.query_one("#import_form").display = False
+            self.query_one("#btn_import", Button).focus()
+        elif event.button.id == "btn_import_confirm":
             self._import_json()
 
     def action_save(self) -> None:
         self._apply()
+        try:
+            save_jobs_root(self.job.jobs_root)
+        except OSError as exc:
+            self.notify(f"Could not save jobs directory: {exc}", severity="error")
+            return
         self.notify("Advanced settings saved")
         self.app.pop_screen()
 
     def _apply(self) -> None:
-        self.job.run_data_pipeline = self.query_one("#run_pipeline", Checkbox).value
         self.job.run_inference = self.query_one("#run_inference", Checkbox).value
-        seeds_raw = self.query_one("#seeds", Input).value.strip()
-        if seeds_raw:
-            self.job.model_seeds = [int(x.strip()) for x in seeds_raw.split(",") if x.strip()]
+
+        raw_jobs_root = self.query_one("#jobs_root", Input).value.strip()
+        if raw_jobs_root:
+            jobs_root = Path(raw_jobs_root).expanduser()
+            if not jobs_root.is_absolute():
+                jobs_root = Path.home() / jobs_root
+            self.job.jobs_root = str(jobs_root)
         else:
-            self.job.model_seeds = []
+            self.job.jobs_root = None
+
         md = self.query_one("#model_dir", Input).value.strip()
         self.job.model_dir = md or None
 
-        msa = self.query_one("#msa_text", TextArea).text.strip()
-        if msa and self.job.entities:
-            self.job.entities[0].unpaired_msa = msa
-            self.job.run_data_pipeline = False
-            self.query_one("#run_pipeline", Checkbox).value = False
-        elif self.job.entities:
-            # clear only if user emptied and we had set it from here — keep existing if any
-            if not msa:
-                self.job.entities[0].unpaired_msa = None
+
+        selected_pipeline = self.query_one("#run_pipeline", Checkbox).value
+        if selected_pipeline != self._initial_pipeline_selection:
+            self.job.run_data_pipeline = (
+                None
+                if selected_pipeline == self._initial_pipeline_inference
+                else selected_pipeline
+            )
 
         self.job.dsub.name = self.query_one("#dsub_name", Input).value.strip() or "af3"
         self.job.dsub.queue = self.query_one("#dsub_queue", Input).value.strip() or "q_app_cache"
@@ -189,9 +221,6 @@ class AdvancedScreen(Screen):
                 else:
                     overrides[fd.name] = raw
         self.job.flag_overrides = overrides
-        # Re-apply MSA pipeline rule
-        if self.job.has_custom_msa():
-            self.job.run_data_pipeline = False
 
     def _import_json(self) -> None:
         path_s = self.query_one("#import_path", Input).value.strip()

@@ -7,8 +7,9 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.models import JobSpec
@@ -24,9 +25,14 @@ class SubmitResult:
     dry_run: bool = False
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 class DsubSubmitter:
     def __init__(self, store: Optional[JobStore] = None) -> None:
         self.store = store or JobStore()
+        self._store_explicit = store is not None
         defaults = load_defaults()
         dsub_cfg = defaults.get("dsub") or {}
         self.dsub_bin = dsub_cfg.get("binary") or "dsub"
@@ -38,6 +44,10 @@ class DsubSubmitter:
 
     def query_status(self, dsub_job_id: str) -> str:
         """Return the scheduler state for one submitted Donau job."""
+        return self.query_job_info(dsub_job_id)["state"]
+
+    def query_job_info(self, dsub_job_id: str) -> dict[str, Any]:
+        """Return scheduler state and available start/end timing fields."""
         if not re.fullmatch(r"\d+", dsub_job_id):
             raise ValueError(f"Invalid Donau job ID: {dsub_job_id!r}")
         proc = subprocess.run(
@@ -56,12 +66,18 @@ class DsubSubmitter:
             if response.get("errorData"):
                 raise RuntimeError(str(response["errorData"]))
             jobs = response.get("data", {}).get("successData", [])
-            state = jobs[0]["state"] if jobs else None
+            job = jobs[0] if jobs else None
+            state = job.get("state") if isinstance(job, dict) else None
         except (json.JSONDecodeError, AttributeError, IndexError, KeyError, TypeError) as exc:
             raise RuntimeError(f"Could not parse djob response: {exc}") from exc
         if not isinstance(state, str) or not state:
             raise RuntimeError(f"Donau returned no state for job {dsub_job_id}")
-        return state.upper()
+        return {
+            "state": state.upper(),
+            "start_time": job.get("startTime"),
+            "end_time": job.get("endTime"),
+            "wallclock_duration": job.get("jobWallclockDuration"),
+        }
 
     @staticmethod
     def local_status(donau_state: str) -> str:
@@ -98,11 +114,14 @@ class DsubSubmitter:
                 message="No entities to submit",
             )
 
-        job_dir = self.store.materialize(spec, job_dir=job_dir)
+        store = self.store
+        if not self._store_explicit and spec.jobs_root:
+            store = JobStore(root=Path(spec.jobs_root).expanduser())
+        job_dir = store.materialize(spec, job_dir=job_dir)
         script = job_dir / "job_run.sh"
 
         if dry_run:
-            self.store.update_status(job_dir, "prepared", extra={"dry_run": True})
+            store.update_status(job_dir, "prepared", extra={"dry_run": True})
             return SubmitResult(
                 ok=True,
                 job_dir=job_dir,
@@ -113,7 +132,7 @@ class DsubSubmitter:
 
         binary = self.dsub_bin
         if not Path(binary).is_file() and shutil.which(binary) is None:
-            self.store.update_status(
+            store.update_status(
                 job_dir,
                 "error",
                 extra={"error": f"dsub binary not found: {binary}"},
@@ -134,7 +153,7 @@ class DsubSubmitter:
                 check=False,
             )
         except OSError as exc:
-            self.store.update_status(job_dir, "error", extra={"error": str(exc)})
+            store.update_status(job_dir, "error", extra={"error": str(exc)})
             return SubmitResult(
                 ok=False,
                 job_dir=job_dir,
@@ -145,11 +164,14 @@ class DsubSubmitter:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         dsub_id = _parse_dsub_job_id(combined)
         if proc.returncode != 0:
-            self.store.update_status(
+            store.update_status(
                 job_dir,
                 "submit_failed",
                 dsub_job_id=dsub_id,
-                extra={"submit_output": combined.strip()},
+                extra={
+                    "submit_output": combined.strip(),
+                    "submitted_at": _utc_now(),
+                },
             )
             return SubmitResult(
                 ok=False,
@@ -158,11 +180,14 @@ class DsubSubmitter:
                 message=combined.strip() or f"dsub exit {proc.returncode}",
             )
 
-        self.store.update_status(
+        store.update_status(
             job_dir,
             "submitted",
             dsub_job_id=dsub_id,
-            extra={"submit_output": combined.strip()},
+            extra={
+                "submit_output": combined.strip(),
+                "submitted_at": _utc_now(),
+            },
         )
         return SubmitResult(
             ok=True,

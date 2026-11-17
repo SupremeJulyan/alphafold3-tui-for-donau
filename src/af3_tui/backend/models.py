@@ -19,6 +19,44 @@ class EntityType(str, Enum):
     ION = "ion"
 
 
+class ProteinModification(BaseModel):
+    """A protein post-translational modification in AF3 input format."""
+
+    ptm_type: str
+    ptm_position: int = Field(ge=1)
+
+
+class NucleicAcidModification(BaseModel):
+    """A DNA or RNA base modification in AF3 input format."""
+
+    modification_type: str
+    base_position: int = Field(ge=1)
+
+
+class TemplateSpec(BaseModel):
+    """A custom structural template and its residue mapping."""
+
+    mmcif: Optional[str] = None
+    mmcif_path: Optional[str] = None
+    query_indices: List[int]
+    template_indices: List[int]
+
+    @field_validator("query_indices", "template_indices")
+    @classmethod
+    def _nonnegative_indices(cls, values: List[int]) -> List[int]:
+        if any(index < 0 for index in values):
+            raise ValueError("Template indices must be non-negative")
+        return values
+
+    @model_validator(mode="after")
+    def _validate_template(self) -> "TemplateSpec":
+        if bool(self.mmcif) == bool(self.mmcif_path):
+            raise ValueError("Specify exactly one of mmcif or mmcif_path")
+        if not self.query_indices or len(self.query_indices) != len(self.template_indices):
+            raise ValueError("Query and template index lists must have equal non-zero lengths")
+        return self
+
+
 class EntitySpec(BaseModel):
     """One molecular entity as edited in the TUI."""
 
@@ -28,9 +66,12 @@ class EntitySpec(BaseModel):
     # Ligand: CCD code (without CCD_ prefix) or SMILES
     ccd_code: str = ""
     smiles: str = ""
-    # Optional custom MSA (advanced). When set, submitter disables data pipeline.
+    # Explicit MSA values, including empty strings, disable database search.
     unpaired_msa: Optional[str] = None
     paired_msa: Optional[str] = None
+    modifications: List[Union[ProteinModification, NucleicAcidModification]] = Field(default_factory=list)
+    # None uses automatic template search; [] explicitly disables templates.
+    templates: Optional[List[TemplateSpec]] = None
 
     @field_validator("sequence")
     @classmethod
@@ -44,6 +85,40 @@ class EntitySpec(BaseModel):
         if v.startswith("CCD_"):
             v = v[4:]
         return v
+
+    @field_validator("modifications")
+    @classmethod
+    def _validate_modification_positions(
+        cls, values: List[Union[ProteinModification, NucleicAcidModification]], info
+    ):
+        sequence = info.data.get("sequence", "")
+        entity_type = info.data.get("entity_type")
+        for item in values:
+            if isinstance(item, ProteinModification):
+                if entity_type != EntityType.PROTEIN:
+                    raise ValueError("PTMs are only supported on protein entities")
+                position = item.ptm_position
+            else:
+                if entity_type not in (EntityType.DNA, EntityType.RNA):
+                    raise ValueError("Base modifications are only supported on DNA or RNA")
+                position = item.base_position
+            if position > len(sequence):
+                raise ValueError("Modification positions must be within the sequence")
+        return values
+
+    @field_validator("templates")
+    @classmethod
+    def _validate_query_indices(
+        cls, values: Optional[List[TemplateSpec]], info
+    ) -> Optional[List[TemplateSpec]]:
+        sequence = info.data.get("sequence", "")
+        if values is not None and any(
+            index >= len(sequence)
+            for template in values
+            for index in template.query_indices
+        ):
+            raise ValueError("Template query indices must be within the protein sequence")
+        return values
 
     def label(self) -> str:
         if self.entity_type == EntityType.CCD_CODE:
@@ -80,7 +155,8 @@ class JobSpec(BaseModel):
     name: str = "af3_job"
     entities: List[EntitySpec] = Field(default_factory=list)
     model_seeds: List[int] = Field(default_factory=list)
-    run_data_pipeline: bool = True
+    jobs_root: Optional[str] = None
+    run_data_pipeline: Optional[bool] = None
     run_inference: bool = True
     # Extra flag overrides keyed by flag name (see run_alphafold_flags.yaml)
     flag_overrides: Dict[str, Any] = Field(default_factory=dict)
@@ -96,14 +172,23 @@ class JobSpec(BaseModel):
         v = re.sub(r"[^\w.\-]+", "_", v)
         return v[:120] or "af3_job"
 
-    @model_validator(mode="after")
-    def _pipeline_vs_msa(self) -> "JobSpec":
-        has_msa = any(
-            e.unpaired_msa or e.paired_msa for e in self.entities
+    @property
+    def inferred_run_data_pipeline(self) -> bool:
+        if self.has_custom_msa():
+            return False
+        return any(
+            entity.entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA)
+            and bool(entity.sequence)
+            for entity in self.entities
         )
-        if has_msa:
-            self.run_data_pipeline = False
-        return self
+
+    @property
+    def effective_run_data_pipeline(self) -> bool:
+        if self.has_custom_msa():
+            return False
+        if self.run_data_pipeline is not None:
+            return self.run_data_pipeline
+        return self.inferred_run_data_pipeline
 
     def ensure_seed(self) -> None:
         if not self.model_seeds:
@@ -115,7 +200,10 @@ class JobSpec(BaseModel):
         return sum(e.token_estimate() for e in self.entities)
 
     def has_custom_msa(self) -> bool:
-        return any(e.unpaired_msa or e.paired_msa for e in self.entities)
+        return any(
+            e.unpaired_msa is not None or e.paired_msa is not None
+            for e in self.entities
+        )
 
 
 def chain_ids(n: int) -> List[str]:

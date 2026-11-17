@@ -1,7 +1,7 @@
 # Default paths and Donau (dsub) resources. Override in Advanced or env.
 model_dir: /home/share/zhuyuan/c2_tests/AF3_test/dist
 af3_exec: ""  # empty => ${model_dir}/run_alphafold
-jobs_root: jobs
+jobs_root: "~/.af3_jobs"
 
 module:
   use: /work_ssd/software/modulefile/modules
@@ -19,7 +19,6 @@ dsub:
 # Core run_alphafold flag defaults (merged with run_alphafold_flags.yaml)
 flags:
   cpu_device: localhost:0
-  run_data_pipeline: true
   run_inference: true
 
 json:

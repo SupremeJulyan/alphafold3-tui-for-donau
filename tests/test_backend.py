@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from af3_tui.backend.config import load_defaults, reload_config, save_jobs_root
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import (
@@ -17,7 +18,7 @@ from af3_tui.backend.json_builder import (
     parse_fasta,
 )
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec, chain_ids
-from af3_tui.backend.script import render_job_run_sh
+from af3_tui.backend.script import build_cli_args, render_job_run_sh
 from af3_tui.backend.store import JobStore
 from af3_tui.state import new_job_spec
 
@@ -76,10 +77,150 @@ def test_msa_disables_pipeline():
                 unpaired_msa=">query\nACDE\n",
             )
         ],
-        run_data_pipeline=True,
         model_seeds=[1],
     )
-    assert job.run_data_pipeline is False
+    assert job.effective_run_data_pipeline is False
+
+
+def test_empty_custom_msa_fields_disable_pipeline():
+    job = JobSpec(
+        entities=[
+            EntitySpec(
+                entity_type=EntityType.PROTEIN,
+                sequence="ACDE",
+                unpaired_msa="",
+                paired_msa="",
+            )
+        ]
+    )
+    assert job.effective_run_data_pipeline is False
+    protein = build_af3_dict(job)["sequences"][0]["protein"]
+    assert protein["unpairedMsa"] == ""
+    assert protein["pairedMsa"] == ""
+
+
+def test_ptm_and_template_import_export_round_trip(tmp_path):
+    template_path = tmp_path / "template.cif"
+    job = JobSpec(
+        entities=[
+            EntitySpec(
+                entity_type=EntityType.PROTEIN,
+                sequence="ACDE",
+                modifications=[{"ptm_type": "SEP", "ptm_position": 2}],
+                templates=[
+                    {
+                        "mmcif_path": str(template_path),
+                        "query_indices": [0, 2],
+                        "template_indices": [3, 5],
+                    }
+                ],
+            )
+        ],
+        model_seeds=[1],
+    )
+    data = build_af3_dict(job)
+    assert data["version"] == 2
+    protein = data["sequences"][0]["protein"]
+    assert protein["modifications"] == [{"ptmType": "SEP", "ptmPosition": 2}]
+    assert protein["templates"][0]["mmcifPath"] == str(template_path)
+
+    input_path = tmp_path / "input.json"
+    input_path.write_text(json.dumps(data), encoding="utf-8")
+    imported = import_any_json(input_path)
+    assert imported.entities[0].modifications[0].ptm_type == "SEP"
+    assert imported.entities[0].templates[0].mmcif_path == str(template_path)
+    assert imported.entities[0].templates[0].query_indices == [0, 2]
+
+    imported.entities[0].templates = []
+    assert build_af3_dict(imported)["sequences"][0]["protein"]["templates"] == []
+
+
+def test_nucleic_acid_modifications_round_trip(tmp_path):
+    job = JobSpec(
+        entities=[
+            EntitySpec(
+                entity_type=EntityType.DNA,
+                sequence="AGATCG",
+                modifications=[{"modification_type": "5CM", "base_position": 2}],
+            ),
+            EntitySpec(
+                entity_type=EntityType.RNA,
+                sequence="AGCU",
+                modifications=[{"modification_type": "2MG", "base_position": 1}],
+            ),
+        ],
+        model_seeds=[1],
+    )
+    data = build_af3_dict(job)
+    assert data["sequences"][0]["dna"]["modifications"] == [
+        {"modificationType": "5CM", "basePosition": 2}
+    ]
+    assert data["sequences"][1]["rna"]["modifications"] == [
+        {"modificationType": "2MG", "basePosition": 1}
+    ]
+
+    input_path = tmp_path / "nucleic-acids.json"
+    input_path.write_text(json.dumps(data), encoding="utf-8")
+    imported = import_any_json(input_path)
+    assert imported.entities[0].modifications[0].base_position == 2
+    assert imported.entities[1].modifications[0].modification_type == "2MG"
+
+    server_job = import_server_job(
+        {
+            "sequences": [
+                {
+                    "dnaSequence": {
+                        "sequence": "ACGT",
+                        "modifications": [{"modificationType": "5CM", "basePosition": 3}],
+                    }
+                },
+                {
+                    "rnaSequence": {
+                        "sequence": "AGCU",
+                        "modifications": [{"modificationType": "2MG", "basePosition": 1}],
+                    }
+                },
+            ]
+        }
+    )
+    assert server_job.entities[0].modifications[0].base_position == 3
+    assert server_job.entities[1].modifications[0].modification_type == "2MG"
+
+
+def test_nucleic_acid_modification_positions_must_fit_sequence():
+    with pytest.raises(ValueError, match="within the sequence"):
+        EntitySpec(
+            entity_type=EntityType.DNA,
+            sequence="ACGT",
+            modifications=[{"modification_type": "5CM", "base_position": 5}],
+        )
+
+
+def test_pipeline_default_is_inferred_from_entities():
+    assert JobSpec().effective_run_data_pipeline is False
+    assert JobSpec(
+        entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")]
+    ).effective_run_data_pipeline is True
+    assert JobSpec(
+        entities=[EntitySpec(entity_type=EntityType.DNA, sequence="ACGT")]
+    ).effective_run_data_pipeline is True
+    assert JobSpec(
+        entities=[EntitySpec(entity_type=EntityType.LIGAND, ccd_code="ATP")]
+    ).effective_run_data_pipeline is False
+
+
+def test_pipeline_manual_override_and_stale_flag_override():
+    job = JobSpec(
+        entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")],
+        run_data_pipeline=False,
+        flag_overrides={"run_data_pipeline": True},
+    )
+    args = build_cli_args(
+        job, json_path="input.json", output_dir="output", model_dir="models"
+    )
+    assert job.effective_run_data_pipeline is False
+    assert "--norun_data_pipeline" in args
+    assert "--run_data_pipeline" not in args
 
 
 def test_server_import():
@@ -136,6 +277,14 @@ def test_render_script_contains_dsub_and_flags():
     assert "module load" in script
     assert "--json_path=" in script
     assert "run_alphafold" in script
+    assert "--run_data_pipeline" in script
+
+
+def test_ligand_only_job_skips_data_pipeline():
+    job = new_job_spec()
+    job.entities.append(EntitySpec(entity_type=EntityType.LIGAND, ccd_code="ATP"))
+    script = render_job_run_sh(job)
+    assert "--norun_data_pipeline" in script
 
 
 def test_dsub_submitter_uses_script_mode(tmp_path: Path, monkeypatch):
@@ -185,7 +334,20 @@ def test_dsub_status_query_and_mapping(tmp_path: Path, monkeypatch):
         return SimpleNamespace(
             returncode=0,
             stdout=json.dumps(
-                {"data": {"successData": [{"jobId": "54321", "state": "RUNNING"}]}, "errorData": {}}
+                {
+                    "data": {
+                        "successData": [
+                            {
+                                "jobId": "54321",
+                                "state": "RUNNING",
+                                "startTime": "2026-03-20T10:00:00Z",
+                                "endTime": None,
+                                "jobWallclockDuration": 242,
+                            }
+                        ]
+                    },
+                    "errorData": {},
+                }
             ),
             stderr="",
         )
@@ -194,6 +356,13 @@ def test_dsub_status_query_and_mapping(tmp_path: Path, monkeypatch):
     submitter = DsubSubmitter(store=JobStore(root=tmp_path))
 
     assert submitter.query_status("54321") == "RUNNING"
+    info = submitter.query_job_info("54321")
+    assert info == {
+        "state": "RUNNING",
+        "start_time": "2026-03-20T10:00:00Z",
+        "end_time": None,
+        "wallclock_duration": 242,
+    }
     assert submitter.local_status("RUNNING") == "running"
     assert submitter.local_status("SUCCEEDED") == "completed"
     assert submitter.local_status("FAILED") == "failed"
@@ -222,6 +391,47 @@ def test_dsub_status_query_rejects_bad_job_id(tmp_path: Path):
     submitter = DsubSubmitter(store=JobStore(root=tmp_path))
     with pytest.raises(ValueError, match="Invalid Donau job ID"):
         submitter.query_status("123; rm -rf /")
+
+
+def test_jobs_root_preference_is_persisted(tmp_path: Path, monkeypatch):
+    settings_path = tmp_path / "settings.yaml"
+    monkeypatch.setattr(
+        "af3_tui.backend.config.user_settings_path", lambda: settings_path
+    )
+
+    try:
+        save_jobs_root(str(tmp_path / "custom_jobs"))
+        assert load_defaults()["jobs_root"] == str(tmp_path / "custom_jobs")
+    finally:
+        reload_config()
+
+
+def test_job_store_defaults_to_user_home(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "af3_tui.backend.store.load_defaults",
+        lambda: {"jobs_root": "~/.af3_jobs"},
+    )
+
+    store = JobStore()
+
+    assert store.root == tmp_path / ".af3_jobs"
+
+
+def test_submitter_uses_job_specific_jobs_root(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    jobs_root = tmp_path / "custom_jobs"
+    spec = JobSpec(
+        name="custom-root",
+        jobs_root=str(jobs_root),
+        entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")],
+        model_seeds=[1],
+    )
+
+    result = DsubSubmitter().submit(spec, dry_run=True)
+
+    assert result.ok
+    assert result.job_dir.parent == jobs_root
 
 
 def test_store_saved_draft(tmp_path: Path):

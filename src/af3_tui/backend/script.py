@@ -42,9 +42,13 @@ def build_cli_args(
         json_path=json_path,
         output_dir=output_dir,
         model_dir=model_dir,
-        run_data_pipeline=spec.run_data_pipeline,
+        run_data_pipeline=spec.effective_run_data_pipeline,
         run_inference=spec.run_inference,
-        overrides=spec.flag_overrides,
+        overrides={
+            name: value
+            for name, value in spec.flag_overrides.items()
+            if name != "run_data_pipeline"
+        },
     )
     return registry.to_argv(values)
 

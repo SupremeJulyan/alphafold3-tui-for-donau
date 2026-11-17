@@ -11,8 +11,20 @@ from af3_tui.backend.models import (
     EntitySpec,
     EntityType,
     JobSpec,
+    NucleicAcidModification,
     chain_ids,
 )
+
+
+def _build_nucleic_acid_modifications(entity: EntitySpec) -> List[Dict[str, Any]]:
+    modifications: List[Dict[str, Any]] = []
+    for item in entity.modifications:
+        if not isinstance(item, NucleicAcidModification):
+            raise ValueError("DNA/RNA entities require base modifications")
+        modifications.append(
+            {"modificationType": item.modification_type, "basePosition": item.base_position}
+        )
+    return modifications
 
 
 def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
@@ -39,18 +51,42 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
                 body["unpairedMsa"] = ent.unpaired_msa
             if ent.paired_msa is not None:
                 body["pairedMsa"] = ent.paired_msa
+            if ent.modifications:
+                body["modifications"] = [
+                    {"ptmType": item.ptm_type, "ptmPosition": item.ptm_position}
+                    for item in ent.modifications
+                ]
+            if ent.templates is not None:
+                templates = []
+                for template in ent.templates:
+                    item: Dict[str, Any] = {
+                        "queryIndices": template.query_indices,
+                        "templateIndices": template.template_indices,
+                    }
+                    if template.mmcif is not None:
+                        item["mmcif"] = template.mmcif
+                    elif template.mmcif_path is not None:
+                        item["mmcifPath"] = template.mmcif_path
+                    else:
+                        raise ValueError("Template needs mmCIF content or a file path")
+                    templates.append(item)
+                body["templates"] = templates
             sequences.append({"protein": body})
 
         elif ent.entity_type == EntityType.DNA:
             if not ent.sequence:
                 raise ValueError("DNA sequence is empty")
             body = {"id": chain_id, "sequence": ent.sequence}
+            if ent.modifications:
+                body["modifications"] = _build_nucleic_acid_modifications(ent)
             sequences.append({"dna": body})
 
         elif ent.entity_type == EntityType.RNA:
             if not ent.sequence:
                 raise ValueError("RNA sequence is empty")
             body = {"id": chain_id, "sequence": ent.sequence}
+            if ent.modifications:
+                body["modifications"] = _build_nucleic_acid_modifications(ent)
             sequences.append({"rna": body})
 
         elif ent.entity_type in (EntityType.LIGAND, EntityType.CCD_CODE):
@@ -72,12 +108,19 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
         else:
             raise ValueError(f"Unknown entity type: {ent.entity_type}")
 
+    version = spec.version
+    if any(
+        template.mmcif_path
+        for entity in spec.entities
+        for template in (entity.templates or [])
+    ):
+        version = max(version, 2)
     return {
         "name": spec.name,
         "modelSeeds": list(spec.model_seeds),
         "sequences": sequences,
         "dialect": spec.dialect,
-        "version": spec.version,
+        "version": version,
     }
 
 
@@ -109,6 +152,13 @@ def _server_entity_to_specs(item: Dict[str, Any]) -> List[EntitySpec]:
                 entity_type=EntityType.DNA,
                 sequence=d.get("sequence", ""),
                 copies=int(d.get("count", 1)),
+                modifications=[
+                    {
+                        "modification_type": modification["modificationType"],
+                        "base_position": int(modification["basePosition"]),
+                    }
+                    for modification in d.get("modifications") or []
+                ],
             )
         ]
     if "rnaSequence" in item:
@@ -118,6 +168,13 @@ def _server_entity_to_specs(item: Dict[str, Any]) -> List[EntitySpec]:
                 entity_type=EntityType.RNA,
                 sequence=r.get("sequence", ""),
                 copies=int(r.get("count", 1)),
+                modifications=[
+                    {
+                        "modification_type": modification["modificationType"],
+                        "base_position": int(modification["basePosition"]),
+                    }
+                    for modification in r.get("modifications") or []
+                ],
             )
         ]
     if "ligand" in item:
@@ -171,7 +228,7 @@ def import_server_job(data: Union[Dict[str, Any], List[Any]]) -> JobSpec:
         name=name,
         entities=entities,
         model_seeds=seeds,
-        run_data_pipeline=not any(e.unpaired_msa for e in entities),
+        run_data_pipeline=None,
         dialect="alphafold3",
         version=1,
     )
@@ -223,6 +280,26 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
                     copies=copies,
                     unpaired_msa=p.get("unpairedMsa"),
                     paired_msa=p.get("pairedMsa"),
+                    modifications=[
+                        {
+                            "ptm_type": modification["ptmType"],
+                            "ptm_position": int(modification["ptmPosition"]),
+                        }
+                        for modification in p.get("modifications") or []
+                    ],
+                    templates=(
+                        [
+                            {
+                                "mmcif": template.get("mmcif"),
+                                "mmcif_path": template.get("mmcifPath"),
+                                "query_indices": template.get("queryIndices") or [],
+                                "template_indices": template.get("templateIndices") or [],
+                            }
+                            for template in p.get("templates")
+                        ]
+                        if p.get("templates") is not None
+                        else None
+                    ),
                 )
             )
         elif "dna" in item:
@@ -234,6 +311,13 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
                     entity_type=EntityType.DNA,
                     sequence=d.get("sequence", ""),
                     copies=copies,
+                    modifications=[
+                        {
+                            "modification_type": modification["modificationType"],
+                            "base_position": int(modification["basePosition"]),
+                        }
+                        for modification in d.get("modifications") or []
+                    ],
                 )
             )
         elif "rna" in item:
@@ -245,6 +329,13 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
                     entity_type=EntityType.RNA,
                     sequence=r.get("sequence", ""),
                     copies=copies,
+                    modifications=[
+                        {
+                            "modification_type": modification["modificationType"],
+                            "base_position": int(modification["basePosition"]),
+                        }
+                        for modification in r.get("modifications") or []
+                    ],
                 )
             )
         elif "ligand" in item:
@@ -285,7 +376,7 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
         name=str(data.get("name") or "imported"),
         entities=entities,
         model_seeds=seeds,
-        run_data_pipeline=not any(e.unpaired_msa or e.paired_msa for e in entities),
+        run_data_pipeline=None,
         dialect=str(data.get("dialect") or "alphafold3"),
         version=int(data.get("version") or 1),
     )
