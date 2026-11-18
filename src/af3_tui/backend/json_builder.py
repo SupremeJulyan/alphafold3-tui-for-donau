@@ -139,12 +139,34 @@ def _server_entity_to_specs(item: Dict[str, Any]) -> List[EntitySpec]:
     """Convert one alphafoldserver sequence entry to EntitySpec list."""
     if "proteinChain" in item:
         pc = item["proteinChain"]
+        modifications = [
+            {
+                "ptm_type": str(modification["ptmType"]).removeprefix("CCD_"),
+                "ptm_position": int(
+                    modification.get("ptmPosition", modification.get("position"))
+                ),
+            }
+            for modification in pc.get("modifications") or []
+        ]
+        raw_templates = pc.get("templates") or []
+        templates = [
+            {
+                "mmcif": template["mmcif"],
+                "query_indices": template["queryIndices"],
+                "template_indices": template["templateIndices"],
+            }
+            for template in raw_templates
+        ]
+        if not templates and pc.get("useStructureTemplate") is not False:
+            templates = None
         return [
             EntitySpec(
                 entity_type=EntityType.PROTEIN,
                 sequence=pc.get("sequence", ""),
                 copies=int(pc.get("count", 1)),
                 unpaired_msa=pc.get("unpairedMsa"),
+                modifications=modifications,
+                templates=templates,
             )
         ]
     if "dnaSequence" in item:
@@ -314,8 +336,26 @@ def _bulk_job_error(job: JobSpec) -> Optional[str]:
     return None
 
 
-def load_jobs_json(path: Path) -> List[BulkJob]:
-    """Parse a Server/AF3 JSON file holding one job or up to 100 jobs."""
+def _bulk_item_dialect(item: Any) -> Optional[str]:
+    if not isinstance(item, dict):
+        return None
+    sequences = item.get("sequences") or []
+    first = sequences[0] if sequences else {}
+    if item.get("dialect") == "alphafoldserver" or any(
+        key in first for key in ("proteinChain", "dnaSequence", "rnaSequence")
+    ):
+        return "alphafoldserver"
+    if item.get("dialect") == "alphafold3" or any(
+        key in first for key in ("protein", "dna", "rna", "ligand")
+    ):
+        return "alphafold3"
+    return None
+
+
+def load_jobs_json(
+    path: Path, *, expected_dialect: Optional[str] = None
+) -> List[BulkJob]:
+    """Parse jobs and optionally enforce the selected JSON dialect."""
     with path.open("r", encoding="utf-8") as f:
         data = json.load(f)
     if isinstance(data, dict):
@@ -336,6 +376,11 @@ def load_jobs_json(path: Path) -> List[BulkJob]:
     for index, item in enumerate(items, start=1):
         job: Optional[JobSpec] = None
         try:
+            if expected_dialect and _bulk_item_dialect(item) != expected_dialect:
+                actual = _bulk_item_dialect(item) or "an unrecognized"
+                raise ValueError(
+                    f"Selected {expected_dialect} format, but job {index} uses {actual} format"
+                )
             job = _job_from_bulk_item(item)
             raw_name = item.get("name") if isinstance(item, dict) else None
             if not raw_name:

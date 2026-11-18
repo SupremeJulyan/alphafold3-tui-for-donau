@@ -4,6 +4,19 @@ set -euo pipefail
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 HOME_DIR="${HOME:?HOME must be set}"
 LAUNCHER="$HOME_DIR/.local/bin/af3-tui"
+DATA_DIR="$HOME_DIR/.af3_tui"
+CONFIG_DIR="$DATA_DIR/config"
+JOBS_DIR="$DATA_DIR/jobs"
+
+remove_data=false
+if [[ -t 0 ]]; then
+  read -r -p "Also delete af3-tui config files and job history/scripts under $DATA_DIR? [y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES|Yes) remove_data=true ;;
+  esac
+else
+  echo "Non-interactive shell: preserving config files and job history/scripts."
+fi
 
 remove_path_block() {
   local rc_file="$1"
@@ -45,6 +58,21 @@ if [[ -e "$LAUNCHER" || -L "$LAUNCHER" ]]; then
   fi
 else
   echo "No af3-tui launcher found at $LAUNCHER"
+fi
+
+if [[ "$remove_data" == true ]]; then
+  [[ "$CONFIG_DIR" == "$HOME_DIR/.af3_tui/config" ]] || {
+    echo "Refusing to remove unexpected config path: $CONFIG_DIR" >&2
+    exit 1
+  }
+  [[ "$JOBS_DIR" == "$HOME_DIR/.af3_tui/jobs" ]] || {
+    echo "Refusing to remove unexpected jobs path: $JOBS_DIR" >&2
+    exit 1
+  }
+  rm -rf -- "$CONFIG_DIR" "$JOBS_DIR"
+  echo "Removed af3-tui config files and job history/scripts under $DATA_DIR"
+else
+  echo "Kept af3-tui config files and job history/scripts under $DATA_DIR"
 fi
 
 echo "Uninstalled af3-tui. Project files and Python packages were not removed."

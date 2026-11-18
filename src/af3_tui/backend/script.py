@@ -47,9 +47,14 @@ def build_cli_args(
         overrides={
             name: value
             for name, value in spec.flag_overrides.items()
-            if name != "run_data_pipeline"
+            if name not in {"run_data_pipeline", "use_cpu", "gpu_device", "flash_attention_implementation"}
         },
     )
+    # CPU-only mode is enforced here so stale user/job settings cannot disable it.
+    values.pop("gpu_device", None)
+    values.pop("flash_attention_implementation", None)
+    values["cpu_device"] = "localhost:0"
+    values["use_cpu"] = True
     return registry.to_argv(values)
 
 

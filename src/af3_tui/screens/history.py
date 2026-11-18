@@ -161,7 +161,11 @@ class HistoryScreen(Screen):
     #result.failed { border: round $error; }
     #result.running { border: round $warning; }
     #status_actions { width: 12; height: 1fr; margin-left: 1; }
-    #status_actions Button { width: 100%; height: 1fr; }
+    #status_actions Button {
+        width: 100%;
+        height: 1fr;
+        content-align: center middle;
+    }
     #detail_scroll { height: 25%; border: solid $panel; }
     #detail { height: auto; }
     #information_scroll { height: 60%; border: solid $panel; }
@@ -925,14 +929,37 @@ class HistoryScreen(Screen):
             self.action_refresh()
             return
         job_id = str(meta.get("job_id", ""))
+        job_label = str(meta.get("name") or job_id)
+        button = self.query_one("#btn_delete", Button)
+        button.disabled = True
+        button.label = "Deleting…"
+        self._delete_job(job_id, job_label)
+
+    @work(thread=True, exclusive=True, name="history-delete-job")
+    def _delete_job(self, job_id: str, job_label: str) -> None:
         try:
             self.store.delete_job(job_id)
         except Exception as exc:
-            self.notify(f"Delete failed: {exc}", severity="error")
-            return
-        self._selected_id = None
+            error = str(exc)
+        else:
+            error = ""
+        self.app.call_from_thread(
+            self._delete_job_finished, job_id, job_label, error
+        )
+
+    def _delete_job_finished(
+        self, job_id: str, job_label: str, error: str
+    ) -> None:
+        button = self.query_one("#btn_delete", Button)
+        button.label = "Delete"
+        button.disabled = False
+        if not error and self._selected_id == job_id:
+            self._selected_id = None
         self.action_refresh()
-        self.notify(f"Deleted {meta.get('name') or job_id}")
+        if error:
+            self.notify(f"Delete failed: {error}", severity="error")
+        else:
+            self.notify(f"Deleted {job_label}")
 
     def _clone(self) -> None:
         from af3_tui.screens.compose import ComposeScreen

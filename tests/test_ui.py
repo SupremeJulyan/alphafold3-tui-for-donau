@@ -144,20 +144,7 @@ def test_unsaved_entity_edits_are_committed():
     asyncio.run(scenario())
 
 
-def test_upload_json_form_opens_cancels_and_imports_on_confirmation(tmp_path, monkeypatch):
-    submitted = []
-
-    def fake_submit(self, spec, *, dry_run=False):
-        submitted.append(spec.name)
-        return SubmitResult(
-            ok=True,
-            job_dir=tmp_path,
-            dsub_job_id="12345",
-            message="submitted",
-            dry_run=dry_run,
-        )
-
-    monkeypatch.setattr("af3_tui.screens.compose.DsubSubmitter.submit", fake_submit)
+def test_upload_json_form_opens_cancels_and_imports_on_confirmation(tmp_path):
     jobs_root = tmp_path / "jobs"
 
     json_path = tmp_path / "job.json"
@@ -202,37 +189,15 @@ def test_upload_json_form_opens_cancels_and_imports_on_confirmation(tmp_path, mo
             await pilot.pause()
             await pilot.press("right")
             assert path_input.value == str(json_path)
+            await pilot.click("#import_alphafold")
             await pilot.click("#btn_import_confirm")
             await pilot.pause()
             drafts = [json.loads(path.read_text()) for path in jobs_root.glob("*/meta.json")]
             assert [(draft["name"], draft["status"]) for draft in drafts] == [
                 ("imported", "saved_draft")
             ]
-            # Bulk import validates and waits for a confirmation before submitting.
-            assert import_form.display is True
-            assert str(screen.query_one("#import_status", Static).render()) == "1 jobs to process"
-            save_button = screen.query_one("#btn_import_save")
-            assert save_button.disabled is False
-            assert str(save_button.label) == "Submit 1 job"
-
-            await pilot.click("#btn_import_save")
-            await pilot.pause()
-            assert isinstance(app.screen, BulkSubmitConfirmScreen)
-            await pilot.click("#btn_bulk_cancel")
-            await pilot.pause()
-            assert import_form.display is True
-            assert submitted == []
-
-            await pilot.click("#btn_import_save")
-            await pilot.pause()
-            await pilot.click("#btn_bulk_submit")
-            await pilot.pause()
-            assert submitted == ["imported"]
-            results = str(screen.query_one("#import_results", Static).render())
-            assert "Submitted 1 of 1 jobs" in results
-            assert "1. imported — submitted (job 12345)" in results
-            assert screen.query_one("#import_results").display is True
-            assert screen.query_one("#btn_import_save").disabled is True
+            assert isinstance(app.screen, HistoryScreen)
+            assert import_form.display is False
 
     asyncio.run(scenario())
 
@@ -1208,9 +1173,17 @@ def test_history_delete_requires_confirmation_and_removes_job(tmp_path, monkeypa
             assert await pilot.click("#btn_delete")
             await pilot.pause()
             assert await pilot.click("#btn_delete_job_confirm")
-            await pilot.pause()
+            for _ in range(100):
+                await pilot.pause(0.05)
+                deleted_from_list = all(
+                    meta.get("job_id") != job_dir.name for meta in history._metas
+                )
+                button_reset = str(history.query_one("#btn_delete", Button).label) == "Delete"
+                if not job_dir.exists() and deleted_from_list and button_reset:
+                    break
             assert not job_dir.exists()
             assert all(meta.get("job_id") != job_dir.name for meta in history._metas)
+            assert str(history.query_one("#btn_delete", Button).label) == "Delete"
 
     asyncio.run(scenario())
 

@@ -18,6 +18,8 @@ from textual.widgets import (
     Label,
     ListItem,
     ListView,
+    RadioButton,
+    RadioSet,
     Select,
     Static,
     TextArea,
@@ -166,11 +168,17 @@ class ComposeScreen(Screen):
                 yield Button("Clear", id="btn_clear")
             with Vertical(id="import_form", classes="row"):
                 yield Static("Upload JSON file", id="import_title")
+                yield Static("JSON format")
+                yield RadioSet(
+                    RadioButton("AlphaFold Server", value=True, id="import_server"),
+                    RadioButton("run_alphafold", id="import_alphafold"),
+                    id="import_format",
+                )
                 with Horizontal():
                     yield PathAutocompleteInput(
                         id="import_path", placeholder="Path to JSON file"
                     )
-                    yield Button("Upload file", id="btn_import_confirm")
+                    yield Button("Confirm", id="btn_import_confirm")
                     yield Button("Cancel", id="btn_import_cancel")
                 yield Static(
                     "You can create up to 100 jobs. All uploaded jobs are saved as drafts in history.",
@@ -676,8 +684,13 @@ class ComposeScreen(Screen):
         if not path_s:
             self._set_import_status("Provide a JSON path", 0)
             return False
+        expected_dialect = (
+            "alphafoldserver"
+            if self.query_one("#import_format", RadioSet).pressed_index == 0
+            else "alphafold3"
+        )
         try:
-            entries = load_jobs_json(Path(path_s))
+            entries = load_jobs_json(Path(path_s), expected_dialect=expected_dialect)
         except Exception as exc:
             self._import_jobs = []
             self._set_import_status(f"Import failed: {exc}", 0)
@@ -895,7 +908,13 @@ class ComposeScreen(Screen):
             help_text.display = not help_text.display
             event.button.label = "Show less" if help_text.display else "Learn more"
         elif bid == "btn_import_confirm":
-            self._parse_import()
+            if self._parse_import():
+                count = len(self._import_jobs)
+                self._close_import_form()
+                from af3_tui.screens.history import HistoryScreen
+
+                self.app.push_screen(HistoryScreen(self.job))
+                self.notify(f"Saved {count} imported job(s) as drafts")
         elif bid == "btn_import_save":
             self._confirm_import_submission()
         elif bid == "btn_import_cancel":

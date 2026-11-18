@@ -7,7 +7,7 @@ from typing import Any, Dict
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -35,6 +35,8 @@ class AdvancedScreen(Screen):
     #adv_body { padding: 1 2; }
     .section { margin-top: 1; text-style: bold; }
     .row { height: auto; margin-bottom: 1; }
+    #dsub_fields { height: auto; width: 1fr; }
+    .setting-field { height: auto; margin-bottom: 1; }
     #flag_help { color: $text-muted; }
     """
 
@@ -62,17 +64,17 @@ class AdvancedScreen(Screen):
             yield Static("Model Path", classes="section")
             yield PathAutocompleteInput(value=self.job.model_dir or "", id="model_dir")
 
-            yield Static("DSUB resources", classes="section")
-            with Horizontal(classes="row"):
-                yield Label("Name")
-                yield Input(value=self.job.dsub.name, id="dsub_name")
-                yield Label("Queue")
-                yield Input(value=self.job.dsub.queue, id="dsub_queue")
-            with Horizontal(classes="row"):
-                yield Label("N (procs)")
-                yield Input(value=str(self.job.dsub.nprocs), id="dsub_nprocs")
-                yield Label("nn (nodes)")
-                yield Input(value=str(self.job.dsub.nnodes), id="dsub_nnodes")
+            yield Static("Donau Resources", classes="section")
+            with Vertical(id="dsub_fields"):
+                with Vertical(classes="setting-field"):
+                    yield Label("Name")
+                    yield Input(value=self.job.dsub.name, id="dsub_name")
+                with Vertical(classes="setting-field"):
+                    yield Label("N (cores <= 576)")
+                    yield Input(value=str(self.job.dsub.nprocs), id="dsub_nprocs")
+                with Vertical(classes="setting-field"):
+                    yield Label("Queue")
+                    yield Input(value=self.job.dsub.queue, id="dsub_queue")
 
             yield Static("run_alphafold flags (from YAML registry)", classes="section")
             yield Static(
@@ -85,6 +87,10 @@ class AdvancedScreen(Screen):
                 "run_inference",
                 "json_path",
                 "output_dir",
+                "cpu_device",
+                "gpu_device",
+                "use_cpu",
+                "flash_attention_implementation",
             }
             grouped_flags: Dict[str, list[FlagDef]] = {}
             for fd in self.registry.visible_flags():
@@ -163,7 +169,6 @@ class AdvancedScreen(Screen):
         self.job.dsub.name = self.query_one("#dsub_name", Input).value.strip() or "af3"
         self.job.dsub.queue = self.query_one("#dsub_queue", Input).value.strip() or "q_app_cache"
         self.job.dsub.nprocs = int(self.query_one("#dsub_nprocs", Input).value or "576")
-        self.job.dsub.nnodes = int(self.query_one("#dsub_nnodes", Input).value or "1")
 
         overrides: Dict[str, Any] = dict(self.job.flag_overrides)
         for fd in self.registry.visible_flags():
@@ -196,5 +201,9 @@ class AdvancedScreen(Screen):
                     overrides[fd.name] = raw
         overrides.pop("run_inference", None)
         overrides.pop("run_data_pipeline", None)
+        overrides.pop("cpu_device", None)
+        overrides.pop("gpu_device", None)
+        overrides.pop("use_cpu", None)
+        overrides.pop("flash_attention_implementation", None)
         overrides.pop("template_mmcif_dir", None)
         self.job.flag_overrides = overrides

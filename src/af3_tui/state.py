@@ -28,6 +28,12 @@ def new_job_spec() -> JobSpec:
         flag_overrides={
             name: value
             for name, value in (defaults.get("flags") or {}).items()
-            if name not in {"run_inference", "run_data_pipeline"}
+            if name not in {
+                "run_inference",
+                "run_data_pipeline",
+                "gpu_device",
+                "use_cpu",
+                "flash_attention_implementation",
+            }
         },
     )

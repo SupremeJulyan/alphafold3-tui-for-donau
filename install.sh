@@ -31,7 +31,60 @@ for config_file in "$PROJECT_ROOT"/config/*.yaml; do
   target="$CONFIG_DIR/$(basename -- "$config_file")"
   if [[ ! -e "$target" ]]; then
     cp -- "$config_file" "$target"
+    continue
   fi
+
+  "$PYTHON_BIN" - "$config_file" "$target" <<'PY'
+from copy import deepcopy
+from pathlib import Path
+import os
+import sys
+import yaml
+
+source_path, target_path = map(Path, sys.argv[1:])
+with source_path.open(encoding="utf-8") as stream:
+    source = yaml.safe_load(stream) or {}
+with target_path.open(encoding="utf-8") as stream:
+    current = yaml.safe_load(stream) or {}
+
+def merge(source_value, current_value, path=()):
+    if isinstance(source_value, dict):
+        current_map = current_value if isinstance(current_value, dict) else {}
+        return {
+            key: merge(value, current_map[key], path + (key,))
+            if key in current_map else deepcopy(value)
+            for key, value in source_value.items()
+        }
+
+    if isinstance(source_value, list) and isinstance(current_value, list):
+        key_field = None
+        if path == ("flags",):
+            key_field = "name"
+        elif source_value and all(
+            isinstance(item, dict) and "code" in item for item in source_value
+        ):
+            key_field = "code"
+        if key_field:
+            current_items = {
+                item[key_field]: item
+                for item in current_value
+                if isinstance(item, dict) and key_field in item
+            }
+            return [
+                merge(item, current_items[item[key_field]], path + (item[key_field],))
+                if item[key_field] in current_items else deepcopy(item)
+                for item in source_value
+            ]
+        return deepcopy(current_value)
+
+    return deepcopy(current_value)
+
+merged = merge(source, current)
+temporary_path = target_path.with_name(target_path.name + ".tmp")
+with temporary_path.open("w", encoding="utf-8") as stream:
+    yaml.safe_dump(merged, stream, sort_keys=False, allow_unicode=True)
+os.replace(temporary_path, target_path)
+PY
 done
 
 {
