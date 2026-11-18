@@ -81,7 +81,7 @@ flags:
 
   - name: max_template_date
     type: str
-    default: null
+    default: "2021-09-30"
     group: pipeline
     ui_visible: true
     help: Max PDB template date YYYY-MM-DD

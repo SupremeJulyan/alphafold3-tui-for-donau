@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from pathlib import Path
 from typing import List, Optional
 
@@ -19,6 +20,7 @@ from textual.widgets import (
     RadioSet,
     Select,
     Static,
+    Checkbox,
     TextArea,
 )
 
@@ -420,47 +422,47 @@ class CustomMsaEditorScreen(ModalScreen):
                     value=not self._upload_mode(),
                     id="msa_internal",
                 ),
-                RadioButton(" ", value=self._upload_mode(), id="msa_upload"),
+                RadioButton(
+                    "Upload paired and unpaired MSA files",
+                    value=self._upload_mode(),
+                    id="msa_upload",
+                ),
                 id="msa_mode",
                 classes="msa_mode",
             )
-            with Horizontal(id="msa_uploads"):
-                yield Button("Upload paired file", id="msa_btn_paired")
-                yield Button("Upload unpaired file", id="msa_btn_unpaired")
-            yield Label("")
-            yield Label("Paired MSA file path")
-            yield PathAutocompleteInput(
-                placeholder="/path/to/paired.a3m", id="msa_paired_path"
-            )
-            yield Label("Unpaired MSA file path")
-            yield PathAutocompleteInput(
-                placeholder="/path/to/unpaired.a3m", id="msa_unpaired_path"
-            )
+            with Vertical(id="msa_uploads"):
+                yield Label("Paired MSA file path")
+                yield PathAutocompleteInput(
+                    placeholder="/path/to/paired.a3m", id="msa_paired_path"
+                )
+                yield Label("Unpaired MSA file path")
+                yield PathAutocompleteInput(
+                    placeholder="/path/to/unpaired.a3m", id="msa_unpaired_path"
+                )
             yield Static("", id="msa_status")
             with Horizontal(classes="dialog_actions"):
                 yield Button("Cancel", id="cancel_msa")
                 yield Button("Save", id="save_msa")
 
     def on_mount(self) -> None:
-        self._set_paths_visible(self._upload_mode())
+        self._set_paths_visible(not self._internal_msa())
         self._refresh_save_state()
 
     def load_entity(self, entity: EntitySpec) -> None:
         """Rebind this cached editor to ``entity`` before it is shown again."""
         self.entity = entity
-        self.query_one("#msa_paired_path", Input).value = ""
-        self.query_one("#msa_unpaired_path", Input).value = ""
+        self.query_one("#msa_paired_path", Input).value = entity.paired_msa_path or ""
+        self.query_one("#msa_unpaired_path", Input).value = entity.unpaired_msa_path or ""
         upload = self._upload_mode()
         _press_radio(self.query_one("#msa_mode", RadioSet), 1 if upload else 0)
         self._set_paths_visible(upload)
         self._refresh_save_state()
 
+    def _internal_msa(self) -> bool:
+        return self.query_one("#msa_mode", RadioSet).pressed_index != 1
+
     def _set_paths_visible(self, visible: bool) -> None:
-        self.query_one("#msa_paired_path", Input).display = visible
-        self.query_one("#msa_unpaired_path", Input).display = visible
-        # The two upload buttons stay visible in both modes (Server behaviour).
-        self.query_one("#msa_btn_paired", Button).display = True
-        self.query_one("#msa_btn_unpaired", Button).display = True
+        self.query_one("#msa_uploads").display = visible
 
     def _paths(self) -> tuple[str, str]:
         return (
@@ -469,8 +471,7 @@ class CustomMsaEditorScreen(ModalScreen):
         )
 
     def _refresh_save_state(self) -> None:
-        radio = self.query_one("#msa_mode", RadioSet)
-        upload = radio.pressed_index == 1
+        upload = not self._internal_msa()
         paired, unpaired = self._paths()
         if not upload:
             self.query_one("#save_msa", Button).disabled = False
@@ -498,11 +499,9 @@ class CustomMsaEditorScreen(ModalScreen):
             self.query_one("#msa_status", Static).update("Ready to save.")
 
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
-        if event.radio_set.id != "msa_mode":
-            return
-        upload = event.index == 1
-        self._set_paths_visible(upload)
-        self._refresh_save_state()
+        if event.radio_set.id == "msa_mode":
+            self._set_paths_visible(event.index == 1)
+            self._refresh_save_state()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id in ("msa_paired_path", "msa_unpaired_path"):
@@ -510,20 +509,18 @@ class CustomMsaEditorScreen(ModalScreen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
-        if button_id == "msa_btn_paired":
-            self.query_one("#msa_paired_path", Input).focus()
-        elif button_id == "msa_btn_unpaired":
-            self.query_one("#msa_unpaired_path", Input).focus()
-        elif button_id == "cancel_msa":
+        if button_id == "cancel_msa":
             self.dismiss(False)
         elif button_id == "save_msa":
             self._save()
 
     def _save(self) -> None:
-        upload = self.query_one("#msa_mode", RadioSet).pressed_index == 1
+        upload = not self._internal_msa()
         if not upload:
             self.entity.unpaired_msa = None
             self.entity.paired_msa = None
+            self.entity.unpaired_msa_path = None
+            self.entity.paired_msa_path = None
             self.dismiss(True)
             return
         paired, unpaired = self._paths()
@@ -546,6 +543,8 @@ class CustomMsaEditorScreen(ModalScreen):
             return
         self.entity.unpaired_msa = unpaired_text
         self.entity.paired_msa = paired_text
+        self.entity.unpaired_msa_path = unpaired or None
+        self.entity.paired_msa_path = paired or None
         self.dismiss(True)
 
 
@@ -573,13 +572,26 @@ class TemplateSettingsScreen(ModalScreen):
                     id="tpl_default",
                 ),
                 RadioButton("Turn off templates", id="tpl_off"),
-                RadioButton(" ", id="tpl_upload"),
+                RadioButton(
+                    "Upload mapping file and mmCIF files", id="tpl_upload"
+                ),
                 id="tpl_mode",
             )
             with Horizontal(id="template_date_row"):
                 yield Input(placeholder="dd/mm/yyyy", id="template_date")
             with Vertical(id="template_upload_panel"):
-                yield Static("Upload mmCIF files", id="template_status")
+                yield Static("Upload mapping file and mmCIF templates", id="template_status")
+                yield Label("Mapping JSON path")
+                yield PathAutocompleteInput(
+                    placeholder="/path/to/query_to_hit.json", id="template_mapping_path"
+                )
+                yield Label("Directory containing mapped mmCIF files")
+                yield PathAutocompleteInput(
+                    placeholder="/path/to/templates", id="template_mmcif_dir"
+                )
+                with Horizontal(classes="dialog_row"):
+                    yield Button("Upload mapping file", id="load_template_mapping")
+                yield Label("Or add one template with explicit residue indices")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/template.cif", id="template_path"
                 )
@@ -589,7 +601,6 @@ class TemplateSettingsScreen(ModalScreen):
                         placeholder="Template indices: 0,1,2", id="template_indices"
                     )
                 with Horizontal(classes="dialog_row"):
-                    yield Button("Upload mmCIF files", id="btn_upload_template")
                     yield Button("Add template", id="add_template")
                 yield ListView(id="template_list")
                 with Horizontal(classes="dialog_row"):
@@ -610,6 +621,8 @@ class TemplateSettingsScreen(ModalScreen):
             self.job = job
         self.templates = list(entity.templates or [])
         self._selected = None
+        self.query_one("#template_mapping_path", Input).value = ""
+        self.query_one("#template_mmcif_dir", Input).value = ""
         self.query_one("#template_path", Input).value = ""
         self.query_one("#query_indices", Input).value = ""
         self.query_one("#template_indices", Input).value = ""
@@ -687,6 +700,74 @@ class TemplateSettingsScreen(ModalScreen):
             raise ValueError("Indices must be 0-based non-negative integers")
         return indices
 
+    def _load_mapping_file(self) -> None:
+        mapping_input = self.query_one("#template_mapping_path", Input).value.strip()
+        if not mapping_input:
+            self.notify("Enter the mapping JSON path", severity="warning")
+            return
+        try:
+            mapping_path = Path(mapping_input).expanduser().resolve(strict=True)
+            if not mapping_path.is_file() or mapping_path.suffix.lower() != ".json":
+                raise ValueError("Mapping path must point to a .json file")
+            with mapping_path.open(encoding="utf-8") as handle:
+                mappings = json.load(handle)
+            if not isinstance(mappings, list) or not mappings:
+                raise ValueError("Mapping JSON must contain a non-empty list")
+            directory_input = self.query_one("#template_mmcif_dir", Input).value.strip()
+            cif_dir = (
+                Path(directory_input).expanduser().resolve(strict=True)
+                if directory_input
+                else mapping_path.parent
+            )
+            if not cif_dir.is_dir():
+                raise ValueError("mmCIF path must point to a directory")
+            loaded = []
+            for number, item in enumerate(mappings, start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Mapping entry {number} must be an object")
+                name = item.get("name")
+                query_indices = item.get("queryIndices")
+                template_indices = item.get("templateIndices")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(f"Mapping entry {number} requires a template name")
+                if (
+                    not isinstance(query_indices, list)
+                    or not isinstance(template_indices, list)
+                    or not query_indices
+                    or len(query_indices) != len(template_indices)
+                    or any(
+                        type(value) is not int or value < 0
+                        for value in query_indices + template_indices
+                    )
+                ):
+                    raise ValueError(
+                        f"Mapping entry {number} must have equal, non-empty arrays of "
+                        "non-negative integer indices"
+                    )
+                if any(index >= len(self.entity.sequence) for index in query_indices):
+                    raise ValueError(
+                        f"Mapping entry {number} has a query index outside the protein sequence"
+                    )
+                mmcif_path = (cif_dir / name).resolve(strict=True)
+                if not mmcif_path.is_file():
+                    raise ValueError(f"Template mmCIF is not a file: {mmcif_path}")
+                loaded.append(
+                    TemplateSpec(
+                        mmcif_path=str(mmcif_path),
+                        query_indices=query_indices,
+                        template_indices=template_indices,
+                    )
+                )
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            self.notify(f"Unable to load template mapping: {exc}", severity="error")
+            return
+        self.templates.extend(loaded)
+        self._selected = None
+        self._refresh_list()
+        self.notify(
+            f"Loaded {len(loaded)} template mapping(s)", severity="information"
+        )
+
     def _add_template(self) -> None:
         path_input = self.query_one("#template_path", Input).value.strip()
         if not path_input:
@@ -736,7 +817,9 @@ class TemplateSettingsScreen(ModalScreen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
-        if button_id in ("btn_upload_template", "add_template"):
+        if button_id == "load_template_mapping":
+            self._load_mapping_file()
+        elif button_id in ("btn_upload_template", "add_template"):
             self._add_template()
         elif button_id == "remove_template":
             if self._selected is not None and 0 <= self._selected < len(self.templates):
@@ -767,5 +850,11 @@ class TemplateSettingsScreen(ModalScreen):
         elif index == 2:
             self.entity.templates = []
         else:
+            if not self.templates:
+                self.notify(
+                    "Load a mapping JSON or add at least one mmCIF template",
+                    severity="warning",
+                )
+                return
             self.entity.templates = list(self.templates)
         self.dismiss(True)

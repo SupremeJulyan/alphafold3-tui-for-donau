@@ -120,6 +120,8 @@ class EntitySpec(BaseModel):
     # Explicit MSA values, including empty strings, disable database search.
     unpaired_msa: Optional[str] = None
     paired_msa: Optional[str] = None
+    unpaired_msa_path: Optional[str] = None
+    paired_msa_path: Optional[str] = None
     modifications: List[Union[ProteinModification, NucleicAcidModification]] = Field(default_factory=list)
     # None uses automatic template search; [] explicitly disables templates.
     templates: Optional[List[TemplateSpec]] = None
@@ -225,11 +227,13 @@ class JobSpec(BaseModel):
 
     @property
     def inferred_run_data_pipeline(self) -> bool:
-        if self.has_custom_msa():
-            return False
         return any(
             entity.entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA)
             and bool(entity.sequence)
+            and (
+                entity.entity_type != EntityType.PROTEIN
+                or entity.templates is None
+            )
             for entity in self.entities
         )
 

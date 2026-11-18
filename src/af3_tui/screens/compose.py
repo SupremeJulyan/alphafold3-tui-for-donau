@@ -150,7 +150,7 @@ class ComposeScreen(Screen):
         self.job = job
         self._selected: Optional[int] = None
         self._adding_new_entity = False
-        self._editor_open = True
+        self._editor_open = False
         self._import_jobs: list[JobSpec] = []
 
     def compose(self) -> ComposeResult:
@@ -159,18 +159,8 @@ class ComposeScreen(Screen):
         ions = defaults.get("ion_choices") or ["MG"]
 
         yield Header()
-        yield Static("AlphaFold Server · Server — Donau job composer", id="title")
         with VerticalScroll(id="main"):
             yield Static(id="composer_quota")
-            yield Static(
-                "AlphaFold Server allows you to model a structure consisting of many biological molecules.",
-                id="hint",
-            )
-            yield Button("Learn more", id="btn_about_editor")
-            yield Static(
-                "Add entities to describe the structure. Continue to preview the job before submitting it.",
-                id="editor_help",
-            )
             with Horizontal(id="top_actions", classes="row"):
                 yield Button("Upload JSON", id="btn_import")
                 yield Button("Clear", id="btn_clear")
@@ -259,6 +249,7 @@ class ComposeScreen(Screen):
             yield Button("Template settings", id="btn_template_settings")
             yield Button("Modifications", id="btn_modifications")
             yield Button("Reverse Complement", id="btn_reverse_complement")
+            yield Button("Clear options", id="btn_clear_options")
             yield Button("Delete", id="btn_delete")
         yield Footer()
 
@@ -301,11 +292,28 @@ class ComposeScreen(Screen):
 
     def _entity_item(self, index: int) -> ListItem:
         ent = self.job.entities[index]
-        summary = self._modifications_summary(ent)
+        details = self._entity_options_summary(ent)
         text = f"[{index}] {ent.label()}"
-        if summary:
-            text += f"  ·  {summary}"
+        if details:
+            text += f"  ·  {details}"
         return ListItem(Label(text))
+
+    def _entity_options_summary(self, ent: EntitySpec) -> str:
+        details = []
+        if ent.modifications:
+            details.append(self._modifications_summary(ent))
+        if ent.unpaired_msa is not None or ent.paired_msa is not None:
+            files = []
+            if ent.paired_msa:
+                files.append("paired MSA")
+            if ent.unpaired_msa:
+                files.append("unpaired MSA")
+            details.append("Custom MSA: " + (", ".join(files) or "uploaded"))
+        if ent.templates is not None:
+            details.append(
+                "Templates off" if not ent.templates else f"Templates: {len(ent.templates)}"
+            )
+        return " · ".join(details)
 
     def _sync_list_state(self) -> None:
         if self._selected is not None and self._selected >= len(self.job.entities):
@@ -339,7 +347,7 @@ class ComposeScreen(Screen):
         label = next(iter(lv.children[index].query(Label)), None)
         if label is not None:
             ent = self.job.entities[index]
-            summary = self._modifications_summary(ent)
+            summary = self._entity_options_summary(ent)
             text = f"[{index}] {ent.label()}"
             if summary:
                 text += f"  ·  {summary}"
@@ -837,6 +845,8 @@ class ComposeScreen(Screen):
             self._adding_new_entity = True
             self.query_one("#ent_type", Select).value = EntityType.PROTEIN
             self._reset_editor()
+        elif bid == "btn_clear_options":
+            self._clear_current_options()
         elif bid == "btn_delete":
             self._set_more_menu_visible(False)
             self.action_delete_current()
@@ -906,6 +916,18 @@ class ComposeScreen(Screen):
             self.action_history()
         elif bid == "btn_advanced":
             self.action_advanced()
+
+    def _clear_current_options(self) -> None:
+        if not self._commit_job_editor() or self._selected is None:
+            return
+        entity = self.job.entities[self._selected]
+        entity.unpaired_msa = None
+        entity.paired_msa = None
+        entity.templates = None
+        entity.modifications.clear()
+        self.job.flag_overrides.pop("max_template_date", None)
+        self._load_editor(self._selected)
+        self.notify("Entity options cleared")
 
     def _set_more_menu_visible(self, visible: bool) -> None:
         """Toggle the overlay without triggering a full-screen layout pass."""
@@ -1084,7 +1106,12 @@ class ComposeScreen(Screen):
             return False
         if not self._validate_entity(entity):
             return False
-        self.job.entities[self._selected] = entity
+        current = self.job.entities[self._selected]
+        current.entity_type = entity.entity_type
+        current.sequence = entity.sequence
+        current.copies = entity.copies
+        current.ccd_code = entity.ccd_code
+        current.smiles = entity.smiles
         self._update_list_item(self._selected)
         return True
 

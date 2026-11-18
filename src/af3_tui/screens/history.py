@@ -12,8 +12,10 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Header, Input, Label, ListItem, ListView, Select, SelectionList, Static
+from rich.table import Table
 
 from af3_tui.backend.dsub import DsubSubmitter
+from af3_tui.backend.exporter import export_server_archive
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
 
@@ -151,13 +153,16 @@ class HistoryScreen(Screen):
     #hist_main { height: 1fr; }
     #job_list { width: 1fr; border: solid $primary; }
     #job_detail { width: 1fr; border: solid $accent; padding: 1; }
-    #detail_scroll { height: 1fr; border: solid $panel; }
-    #detail { height: auto; }
-    #result { height: auto; min-height: 5; border: round $primary; padding: 1; }
+    #status_panel { height: 15%; min-height: 5; }
+    #result { width: 1fr; height: 1fr; min-height: 5; border: round $primary; padding: 0 1; }
     #result.success { border: round $success; }
     #result.failed { border: round $error; }
     #result.running { border: round $warning; }
-    #btn_detail_refresh { width: 100%; margin-top: 1; }
+    #btn_detail_refresh { width: 12; height: 1fr; margin-left: 1; }
+    #detail_scroll { height: 25%; border: solid $panel; }
+    #detail { height: auto; }
+    #information_scroll { height: 60%; border: solid $panel; }
+    #information { height: auto; }
     #history_paging { height: auto; }
     #page_info { width: 1fr; content-align: center middle; }
     """
@@ -210,15 +215,18 @@ class HistoryScreen(Screen):
                     yield Button("Next", id="btn_next")
                 with Horizontal():
                     yield Button("Delete", id="btn_delete")
-                    yield Button("Download", id="btn_download")
+                    yield Button("Export", id="btn_export", disabled=True)
                     yield Button("Clone and reuse", id="btn_clone")
                     yield Button("Rename", id="btn_rename")
                     yield Button("Back", id="btn_back")
             with Vertical(id="job_detail"):
+                with Horizontal(id="status_panel"):
+                    yield Static("Select a job to see results.", id="result")
+                    yield Button("Refresh", id="btn_detail_refresh", disabled=True)
                 with VerticalScroll(id="detail_scroll"):
                     yield Static("Select a job", id="detail")
-                yield Static("Select a job to see results.", id="result")
-                yield Button("Refresh", id="btn_detail_refresh", disabled=True)
+                with VerticalScroll(id="information_scroll"):
+                    yield Static("Select a job to see information.", id="information")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -317,7 +325,6 @@ class HistoryScreen(Screen):
         if filter_status != "all":
             statuses = {filter_status}
         jobs = self.store.list_jobs()
-        jobs.extend(self._examples())
         self._filtered = [
             meta
             for meta in jobs
@@ -435,17 +442,22 @@ class HistoryScreen(Screen):
         return f"{meta.get('name', '')}  |  {job_id}  |  {status_label}  |  {elapsed_label}"
 
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
-        is_stored = self._category(str(meta.get("status", ""))) != "examples"
-        self.query_one("#btn_detail_refresh", Button).disabled = not is_stored
+        category = self._category(str(meta.get("status", "")))
+        self.query_one("#btn_detail_refresh", Button).disabled = category == "examples"
+        self.query_one("#btn_export", Button).disabled = category != "completed"
 
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
         self._detail_text = message
         self.query_one("#btn_detail_refresh", Button).disabled = True
+        self.query_one("#btn_export", Button).disabled = True
         self.query_one("#detail", Static).update(message)
         result = self.query_one("#result", Static)
         result.remove_class("success", "failed", "running")
         result.update("Select a job to see results.")
+        self.query_one("#information", Static).update(
+            "Select a job to see information."
+        )
 
     def _stdout_path(self, meta: dict) -> Path | None:
         job_id = str(meta.get("job_id", ""))
@@ -495,6 +507,9 @@ class HistoryScreen(Screen):
             self._detail_text = text
             self.query_one("#detail", Static).update(text)
         self._render_result(meta, category)
+        self.query_one("#information", Static).update(
+            self._information_table(meta)
+        )
 
     def _log_text(self, meta: dict, category: str) -> str:
         if category == "examples":
@@ -521,6 +536,50 @@ class HistoryScreen(Screen):
         header = f"{path}\n{'-' * min(len(str(path)), 80)}"
         return f"{header}\n{tail or '(log is empty)'}"
 
+    @staticmethod
+    def _format_sequence(sequence: str) -> str:
+        lines = []
+        for offset in range(0, len(sequence), 30):
+            block = sequence[offset : offset + 30]
+            grouped = " ".join(
+                block[index : index + 10] for index in range(0, len(block), 10)
+            )
+            lines.append(f"{offset + 1:>4} {grouped}")
+        return "\n".join(lines) or "—"
+
+    @classmethod
+    def _information_table(cls, meta: dict) -> Table:
+        spec = meta.get("spec") or {}
+        seeds = spec.get("model_seeds") or []
+        seed_text = ", ".join(str(seed) for seed in seeds) if seeds else "Auto"
+        table = Table(
+            title="Information",
+            caption=f"Seed: {seed_text}",
+            expand=True,
+            show_lines=True,
+        )
+        table.add_column("Type", no_wrap=True)
+        table.add_column("Copies", justify="right", no_wrap=True)
+        table.add_column("Sequence")
+        entities = spec.get("entities") or []
+        for entity in entities:
+            entity_type = str(entity.get("entity_type") or "Unknown")
+            type_label = "CCD Code" if entity_type == "ccd_code" else entity_type.title()
+            sequence = str(
+                entity.get("sequence")
+                or entity.get("ccd_code")
+                or entity.get("smiles")
+                or ""
+            )
+            table.add_row(
+                type_label,
+                str(entity.get("copies", 1)),
+                cls._format_sequence(sequence),
+            )
+        if not entities:
+            table.add_row("—", "—", "No saved job specification")
+        return table
+
     def _render_result(self, meta: dict, category: str) -> None:
         result = self.query_one("#result", Static)
         result.remove_class("success", "failed", "running")
@@ -530,11 +589,9 @@ class HistoryScreen(Screen):
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("success")
             result.update(
-                "[bold green]JOB SUCCEEDED[/bold green]\n\n"
-                "[bold]Output directory[/bold]\n"
-                f"{output}\n\n"
-                "[bold]Runtime[/bold]\n"
-                f"{runtime}"
+                "[bold green]JOB SUCCEEDED[/bold green] · "
+                f"[bold]Runtime:[/bold] {runtime}\n"
+                f"[bold]Output:[/bold] {output}"
             )
             return
         if category == "failed":
@@ -545,9 +602,8 @@ class HistoryScreen(Screen):
                     details = lines[-1]
             result.add_class("failed")
             result.update(
-                "[bold red]JOB FAILED[/bold red]\n\n"
-                "[bold]Details[/bold]\n"
-                f"{details}"
+                "[bold red]JOB FAILED[/bold red] · "
+                f"[bold]Details:[/bold] {details[:120]}"
             )
             return
         if category == "in_progress":
@@ -556,19 +612,15 @@ class HistoryScreen(Screen):
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("running")
             result.update(
-                "[bold yellow]JOB RUNNING[/bold yellow]\n\n"
-                "[bold]Donau state[/bold]\n"
-                f"{state}\n\n"
-                "[bold]Elapsed[/bold]\n"
-                f"{runtime}"
+                "[bold yellow]JOB RUNNING[/bold yellow] · "
+                f"[bold]Donau state:[/bold] {state}\n"
+                f"[bold]Elapsed:[/bold] {runtime}"
             )
             return
         if category == "saved_draft":
-            result.update(
-                "[bold]SAVED DRAFT[/bold]\n\nThis job has not been submitted yet."
-            )
+            result.update("[bold]SAVED DRAFT[/bold] · This job has not been submitted yet.")
             return
-        result.update("[bold]EXAMPLE JOB[/bold]\n\nClone and reuse to run this example.")
+        result.update("[bold]EXAMPLE JOB[/bold] · Clone and reuse to run this example.")
 
     def _refresh_selected_detail(self) -> None:
         if self._selected_id is None:
@@ -702,8 +754,8 @@ class HistoryScreen(Screen):
             self.app.pop_screen()
         elif event.button.id == "btn_clone":
             self._clone()
-        elif event.button.id == "btn_download":
-            self._download()
+        elif event.button.id == "btn_export":
+            self._export()
         elif event.button.id == "btn_rename":
             self._rename()
 
@@ -812,25 +864,30 @@ class HistoryScreen(Screen):
         while self.app.screen is not compose:
             self.app.pop_screen()
 
-    def _download(self) -> None:
+    def _export(self) -> None:
         meta = self._selected_meta()
         if meta is None:
             self.notify("Select a job", severity="warning")
             return
-        job_id = str(meta.get("job_id") or "")
-        try:
-            path = str(self.store.job_dir_for(job_id))
-        except Exception:
+        if self._category(str(meta.get("status", ""))) != "completed":
             self.notify(
-                "Example jobs have no local directory to download",
-                severity="warning",
+                "Only completed jobs can be exported", severity="warning"
             )
             return
+        job_id = str(meta.get("job_id") or "")
         try:
-            self.app.copy_to_clipboard(path)
+            job_dir = self.store.job_dir_for(job_id).resolve()
+            if job_dir.parent != self.store.root.resolve():
+                raise ValueError("Job path is outside the job store")
+            archive_path = export_server_archive(job_dir, meta)
+        except Exception as exc:
+            self.notify(f"Export failed: {exc}", severity="error")
+            return
+        try:
+            self.app.copy_to_clipboard(str(archive_path))
         except Exception:
             pass
-        self.notify(f"Job directory copied to clipboard: {path}")
+        self.notify(f"Exported AlphaFold Server archive: {archive_path}")
 
     def _rename(self) -> None:
         meta = self._selected_meta()

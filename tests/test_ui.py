@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from af3_tui.app import Af3TuiApp
 from af3_tui.backend.dsub import SubmitResult
+from af3_tui.backend.exporter import export_server_archive
 from af3_tui.backend.json_builder import build_af3_dict
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
@@ -75,16 +76,19 @@ def test_entity_type_switches_editor_fields():
     asyncio.run(scenario())
 
 
-def test_more_button_opens_menu_without_selected_entity():
+def test_more_menu_requires_a_selected_entity():
     async def scenario():
         app = Af3TuiApp()
         async with app.run_test(size=(120, 40)) as pilot:
             screen = app.screen
             more = screen.query_one("#btn_more")
             menu = screen.query_one("#more_menu")
-            assert more.disabled is False
+            assert more.display is False
             assert menu.styles.visibility == "hidden"
 
+            await pilot.click("#btn_add_entity")
+            await pilot.pause()
+            assert more.display is True
             screen.query_one("#main").scroll_to_widget(
                 more, center=True, animate=False, immediate=True
             )
@@ -99,9 +103,9 @@ def test_more_button_opens_menu_without_selected_entity():
             assert screen.query_one("#btn_reverse_complement").display is False
             assert screen.query_one("#btn_delete").disabled is False
 
-            screen._add_blank(EntityType.PROTEIN)
             screen.query_one("#ent_sequence", TextArea).text = "ACDE"
             assert screen._commit_selected_editor()
+            await pilot.pause()
             assert all(not screen.query_one(button_id).disabled for button_id in option_ids)
 
             screen.query_one("#ent_type", Select).value = EntityType.DNA
@@ -242,6 +246,11 @@ def test_composer_uses_full_width_vertical_layout():
             entity_list = screen.query_one("#entity_list")
             editor = screen.query_one("#editor")
             assert entity_list.display is False
+            assert editor.display is False
+            assert screen.query_one("#empty_entities").display is True
+
+            await pilot.click("#btn_add_entity")
+            await pilot.pause()
             assert editor.display is True
             assert screen.query_one("#empty_entities").display is False
             assert screen.query_one("#btn_delete", Button).disabled is False
@@ -516,11 +525,15 @@ def test_custom_msa_editor_is_entity_scoped_and_advanced_has_no_msa(tmp_path):
             radio = msa.query_one("#msa_mode", RadioSet)
             assert radio.pressed_index == 0
             assert msa.query_one("#save_msa", Button).disabled is False
-            assert msa.query_one("#msa_btn_paired", Button).display is True
-            assert msa.query_one("#msa_btn_unpaired", Button).display is True
+            assert msa.query_one("#msa_uploads").display is False
+            assert not list(msa.query("#msa_btn_paired"))
+            assert not list(msa.query("#msa_btn_unpaired"))
 
             await pilot.click("#msa_upload")
             await pilot.pause()
+            assert msa.query_one("#msa_uploads").display is True
+            assert msa.query_one("#msa_paired_path", Input).display is True
+            assert msa.query_one("#msa_unpaired_path", Input).display is True
             assert msa.query_one("#save_msa", Button).disabled is True
             msa.query_one("#msa_unpaired_path", Input).value = str(unpaired_path)
             await pilot.pause()
@@ -584,6 +597,51 @@ def test_ptm_editor_saves_one_based_positions_to_af3_json():
                 {"ptmType": "SEP", "ptmPosition": 2},
                 {"ptmType": "NAG", "ptmPosition": 3},
             ]
+
+    asyncio.run(scenario())
+
+
+def test_template_editor_loads_server_mapping_json(tmp_path):
+    template_path = tmp_path / "template.cif"
+    template_path.write_text("data_template\n", encoding="utf-8")
+    mapping_path = tmp_path / "query_to_hit.json"
+    mapping_path.write_text(
+        json.dumps([
+            {
+                "name": template_path.name,
+                "queryIndices": [0, 2],
+                "templateIndices": [3, 5],
+            }
+        ]),
+        encoding="utf-8",
+    )
+
+    async def scenario():
+        app = Af3TuiApp()
+        app.job.entities = [EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")]
+        async with app.run_test(size=(120, 40)) as pilot:
+            composer = app.screen
+            composer._selected = 0
+            composer._load_editor(0)
+            await pilot.click("#btn_more")
+            await pilot.click("#btn_template_settings")
+            await pilot.pause()
+            editor = app.screen
+            await pilot.click("#tpl_upload")
+            await pilot.pause()
+            editor.query_one("#template_mapping_path", Input).value = str(mapping_path)
+            load_button = editor.query_one("#load_template_mapping", Button)
+            editor.query_one("#dialog").scroll_to_widget(
+                load_button, center=True, animate=False, immediate=True
+            )
+            await pilot.pause()
+            await pilot.click(load_button)
+            await pilot.pause()
+            assert len(editor.templates) == 1
+            template = editor.templates[0]
+            assert template.mmcif_path == str(template_path.resolve())
+            assert template.query_indices == [0, 2]
+            assert template.template_indices == [3, 5]
 
     asyncio.run(scenario())
 
@@ -869,7 +927,7 @@ def test_history_refreshes_and_filters_donau_status(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_history_filters_examples(tmp_path, monkeypatch):
+def test_history_filters_hide_examples_and_show_saved_drafts(tmp_path, monkeypatch):
     draft = JobStore(root=tmp_path).save_draft(JobSpec(name="draft"))
     monkeypatch.setattr(
         "af3_tui.screens.history.JobStore", lambda: JobStore(root=tmp_path)
@@ -884,19 +942,9 @@ def test_history_filters_examples(tmp_path, monkeypatch):
             status = history.query_one("#history_status", Select)
             status.value = "examples"
             await pilot.pause()
-            assert len(history._metas) == 2
+            assert history._metas == []
 
-            history.query_one("#history_search", Input).value = "ligand"
-            await pilot.pause()
-            assert len(history._metas) == 1
-            history.query_one("#job_list", ListView).index = 0
-            await pilot.pause()
-            assert history._selected_id == "example-example_protein_ligand"
-            history._page = 1
-            history.action_previous_page()
-            assert history._page == 0
-
-            history.query_one("#history_search", Input).value = ""
+            status.value = "all"
             await pilot.pause()
             await pilot.click("#btn_status_filters")
             await pilot.pause()
@@ -904,8 +952,8 @@ def test_history_filters_examples(tmp_path, monkeypatch):
             await pilot.click("#btn_apply_history_filter")
             await pilot.pause()
             assert app.screen is history
-            assert len(history._metas) == 3
-            assert draft.name in {meta["job_id"] for meta in history._metas}
+            assert len(history._metas) == 1
+            assert history._metas[0]["job_id"] == draft.name
 
     asyncio.run(scenario())
 
@@ -963,6 +1011,20 @@ def test_history_details_show_log_tail_output_and_runtime(tmp_path, monkeypatch)
             assert "00:04:02" in row
 
             history._render_detail(failed_meta)
+            info_table = history._information_table(
+                {**failed_meta, "spec": failed_job.model_dump(mode="json")}
+            )
+            assert str(info_table.title) == "Information"
+            assert [str(column.header) for column in info_table.columns] == [
+                "Type", "Copies", "Sequence"
+            ]
+            from rich.console import Console
+
+            console = Console(width=120, record=True)
+            console.print(info_table)
+            info_text = console.export_text()
+            assert "Protein" in info_text
+            assert "ACDE" in info_text
             detail = str(history.query_one("#detail", Static).render())
             assert "line 2" in detail
             assert "line 11" in detail
@@ -1419,6 +1481,90 @@ def test_preview_summary_formats_nucleic_nucleotides_ions_and_ccd():
     asyncio.run(scenario())
 
 
+def test_export_archive_matches_server_file_layout(tmp_path):
+    job_dir = tmp_path / "history-job"
+    job_dir.mkdir()
+    output_dir = job_dir / "output" / "run"
+    output_dir.mkdir(parents=True)
+    spec = JobSpec(
+        name="archive job",
+        model_seeds=[22],
+        entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")],
+    )
+    for sample in range(5):
+        sample_dir = output_dir / f"seed-22_sample-{sample}"
+        sample_dir.mkdir()
+        (sample_dir / "model.cif").write_text(
+            f"sample {sample}\n", encoding="utf-8"
+        )
+        (sample_dir / "summary_confidences.json").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        (sample_dir / "confidences.json").write_text(
+            "{}\n", encoding="utf-8"
+        )
+    (output_dir / "ranking_scores.csv").write_text(
+        "seed,sample,ranking_score\n"
+        + "".join(f"tensor(22),{sample},{sample}\n" for sample in range(5)),
+        encoding="utf-8",
+    )
+    (output_dir / "run_data.json").write_text(
+        json.dumps(
+            {
+                "sequences": [
+                    {
+                        "protein": {
+                            "id": "A",
+                            "sequence": "ACDE",
+                            "unpairedMsa": ">A\nACDE\n",
+                            "templates": [
+                                {
+                                    "mmcif": "data_template\n",
+                                    "queryIndices": [0],
+                                    "templateIndices": [1],
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (output_dir / "TERMS_OF_USE.md").write_text(
+        "Terms\n", encoding="utf-8"
+    )
+    meta = {
+        "name": spec.name,
+        "paths": {"output": str(job_dir / "output")},
+        "spec": spec.model_dump(mode="json"),
+    }
+
+    archive_path = export_server_archive(job_dir, meta)
+
+    import zipfile
+
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        assert f"fold_archive_job_model_0.cif" in names
+        assert f"fold_archive_job_model_4.cif" in names
+        assert f"fold_archive_job_summary_confidences_0.json" in names
+        assert f"fold_archive_job_full_data_0.json" in names
+        assert f"fold_archive_job_job_request.json" in names
+        assert "terms_of_use.md" in names
+        assert "fold_archive_job_unpaired_msa_chains_A.a3m" in names
+        assert "templates/fold_archive_job_template_hit_1_chains_A.cif" in names
+        mapping_name = "templates/fold_archive_job_template_hits_chains_A_query_to_hit.json"
+        assert mapping_name in names
+        mapping = json.loads(archive.read(mapping_name))
+        assert mapping[0]["queryIndices"] == [0]
+        assert archive.read("fold_archive_job_model_0.cif") == b"sample 4\n"
+        request = json.loads(archive.read("fold_archive_job_job_request.json"))
+        assert request["dialect"] == "alphafoldserver"
+        assert request["modelSeeds"] == ["22"]
+        assert request["sequences"][0]["proteinChain"]["sequence"] == "ACDE"
+
+
 def test_history_row_actions_match_server_menu(tmp_path, monkeypatch):
     monkeypatch.setattr(HistoryScreen, "_sync_donau_statuses", lambda self: None)
     store = JobStore(root=tmp_path)
@@ -1439,7 +1585,7 @@ def test_history_row_actions_match_server_menu(tmp_path, monkeypatch):
                 str(history.query_one(button_id, Button).label)
                 for button_id in (
                     "#btn_delete",
-                    "#btn_download",
+                    "#btn_export",
                     "#btn_clone",
                     "#btn_rename",
                     "#btn_back",
@@ -1447,7 +1593,7 @@ def test_history_row_actions_match_server_menu(tmp_path, monkeypatch):
             ]
             assert labels == [
                 "Delete",
-                "Download",
+                "Export",
                 "Clone and reuse",
                 "Rename",
                 "Back",
@@ -1461,7 +1607,7 @@ def test_history_row_actions_match_server_menu(tmp_path, monkeypatch):
             history.query_one("#job_list", ListView).index = index
             await pilot.pause()
 
-            history._download()
+            history._export()
             await pilot.pause()
 
             history._rename()
@@ -1480,6 +1626,8 @@ def test_more_menu_options_follow_sequence_validity():
         app = Af3TuiApp()
         async with app.run_test(size=(120, 40)) as pilot:
             screen = app.screen
+            await pilot.click("#btn_add_entity")
+            await pilot.pause()
             more = screen.query_one("#btn_more", Button)
             screen.query_one("#main").scroll_to_widget(
                 more, center=True, animate=False, immediate=True
