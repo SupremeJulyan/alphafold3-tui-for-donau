@@ -41,6 +41,7 @@ from af3_tui.backend.modifications import (
     rna_choices,
 )
 from af3_tui.path_input import PathAutocompleteInput
+from af3_tui.i18n import tr
 
 
 _EDITOR_CSS = """
@@ -50,7 +51,7 @@ ModalScreen { align: center middle; }
     max-width: 100;
     height: auto;
     max-height: 90%;
-    border: round $primary;
+    border: solid $primary;
     background: $surface;
     padding: 1 2;
 }
@@ -66,7 +67,7 @@ ModalScreen { align: center middle; }
 #residue_pager { height: auto; margin-bottom: 1; }
 #residue_pager Static { width: 1fr; padding: 1 0; }
 #ptm_glycan_row { height: auto; margin-bottom: 1; }
-#ptm_list, #na_mod_list, #template_list, #applied_mods { height: 6; border: round $primary; margin-bottom: 1; }
+#ptm_list, #na_mod_list, #template_list, #applied_mods { height: 6; border: solid $primary; margin-bottom: 1; }
 #msa_dialog { height: 90%; }
 .msa_mode { height: auto; margin-bottom: 1; }
 #msa_uploads { height: auto; margin-bottom: 1; }
@@ -147,24 +148,23 @@ class _ModificationEditorBase(ModalScreen):
     def compose(self) -> ComposeResult:
         glycan_options = [(root.name, root.code) for root in glycan_roots()]
         with VerticalScroll(id="dialog"):
-            yield Static(self._dialog_title(), id="dialog_title")
-            yield Static(self._warning(), id="dialog_help")
-            yield Static("Learn more  ⌄", id="learn_more")
+            yield Static(tr(self._dialog_title()), id="dialog_title")
+            yield Static(tr(self._warning()), id="dialog_help")
             yield HorizontalScroll(id="residue_strip")
             with Horizontal(id="residue_pager"):
                 yield Button("‹", id="residue_prev")
                 yield Static("", id="residue_range")
                 yield Button("›", id="residue_next")
             with Horizontal(classes="dialog_row"):
-                yield Static("Select a residue", id=self._target_id())
-                yield Select([], prompt="Select", id=self._choice_select_id())
-                yield Button("delete", id=self._delete_id())
+                yield Static(tr("Select a residue"), id=self._target_id())
+                yield Select([], prompt=tr("Select"), id=self._choice_select_id())
+                yield Button(tr("Remove entity"), id=self._delete_id())
             with Horizontal(classes="dialog_row", id=self._glycan_row_id()):
-                yield Select(glycan_options, prompt="Root sugar", id="ptm_glycan_root")
+                yield Select(glycan_options, prompt=tr("Root sugar"), id="ptm_glycan_root")
             yield ListView(id=self._applied_id())
             with Horizontal(classes="dialog_actions"):
-                yield Button("Cancel", id="cancel_mods")
-                yield Button("Save", id="save_mods")
+                yield Button(tr("Discard"), id="cancel_mods")
+                yield Button(tr("Save changes"), id="save_mods")
 
     async def on_mount(self) -> None:
         self.query_one(f"#{self._glycan_row_id()}").display = False
@@ -181,10 +181,14 @@ class _ModificationEditorBase(ModalScreen):
         self._position = None
         self._page = 0
         self._choices = []
-        self.query_one("#dialog_title", Static).update(self._dialog_title())
-        self.query_one("#dialog_help", Static).update(self._warning())
-        self.query_one(f"#{self._target_id()}", Static).update("Select a residue")
+        self.query_one("#dialog_title", Static).update(tr(self._dialog_title()))
+        self.query_one("#dialog_help", Static).update(tr(self._warning()))
+        self.query_one(f"#{self._target_id()}", Static).update(tr("Select a residue"))
+        self.query_one(f"#{self._delete_id()}", Button).label = tr("Remove entity")
+        self.query_one("#cancel_mods", Button).label = tr("Discard")
+        self.query_one("#save_mods", Button).label = tr("Save changes")
         select = self.query_one(f"#{self._choice_select_id()}", Select)
+        select.prompt = tr("Select")
         select.set_options([])
         select.disabled = True
         self.query_one(f"#{self._glycan_row_id()}").display = False
@@ -415,15 +419,15 @@ class CustomMsaEditorScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog", classes="msa_dialog"):
-            yield Static("Custom MSA", id="dialog_title")
+            yield Static(tr("Load MSA files"), id="dialog_title")
             yield RadioSet(
                 RadioButton(
-                    "Use internally computed MSA",
+                    tr("Build MSA during the data pipeline"),
                     value=not self._upload_mode(),
                     id="msa_internal",
                 ),
                 RadioButton(
-                    "Upload paired and unpaired MSA files",
+                    tr("Provide paired and unpaired A3M files"),
                     value=self._upload_mode(),
                     id="msa_upload",
                 ),
@@ -431,18 +435,18 @@ class CustomMsaEditorScreen(ModalScreen):
                 classes="msa_mode",
             )
             with Vertical(id="msa_uploads"):
-                yield Label("Paired MSA file path")
+                yield Label(tr("Paired MSA path"), id="msa_paired_label")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/paired.a3m", id="msa_paired_path"
                 )
-                yield Label("Unpaired MSA file path")
+                yield Label(tr("Unpaired MSA path"), id="msa_unpaired_label")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/unpaired.a3m", id="msa_unpaired_path"
                 )
             yield Static("", id="msa_status")
             with Horizontal(classes="dialog_actions"):
-                yield Button("Cancel", id="cancel_msa")
-                yield Button("Save", id="save_msa")
+                yield Button(tr("Discard"), id="cancel_msa")
+                yield Button(tr("Save changes"), id="save_msa")
 
     def on_mount(self) -> None:
         self._set_paths_visible(not self._internal_msa())
@@ -451,6 +455,13 @@ class CustomMsaEditorScreen(ModalScreen):
     def load_entity(self, entity: EntitySpec) -> None:
         """Rebind this cached editor to ``entity`` before it is shown again."""
         self.entity = entity
+        self.query_one("#dialog_title", Static).update(tr("Load MSA files"))
+        self.query_one("#msa_internal", RadioButton).label = tr("Build MSA during the data pipeline")
+        self.query_one("#msa_upload", RadioButton).label = tr("Provide paired and unpaired A3M files")
+        self.query_one("#save_msa", Button).label = tr("Save changes")
+        self.query_one("#cancel_msa", Button).label = tr("Discard")
+        self.query_one("#msa_paired_label", Label).update(tr("Paired MSA path"))
+        self.query_one("#msa_unpaired_label", Label).update(tr("Unpaired MSA path"))
         self.query_one("#msa_paired_path", Input).value = entity.paired_msa_path or ""
         self.query_one("#msa_unpaired_path", Input).value = entity.unpaired_msa_path or ""
         upload = self._upload_mode()
@@ -482,7 +493,7 @@ class CustomMsaEditorScreen(ModalScreen):
         if not paired and not unpaired:
             self.query_one("#save_msa", Button).disabled = True
             self.query_one("#msa_status", Static).update(
-                "Upload at least one file to continue."
+                tr("Upload at least one file to continue.")
             )
             return
         missing = [
@@ -496,7 +507,7 @@ class CustomMsaEditorScreen(ModalScreen):
                 f"File not found: {missing[0]}"
             )
         else:
-            self.query_one("#msa_status", Static).update("Ready to save.")
+            self.query_one("#msa_status", Static).update(tr("Ready to save."))
 
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
         if event.radio_set.id == "msa_mode":
@@ -525,7 +536,7 @@ class CustomMsaEditorScreen(ModalScreen):
             return
         paired, unpaired = self._paths()
         if not paired and not unpaired:
-            self.notify("Upload at least one file", severity="warning")
+            self.notify(tr("Upload at least one file"), severity="warning")
             return
         try:
             unpaired_text = (
@@ -563,35 +574,35 @@ class TemplateSettingsScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dialog"):
-            yield Static("Template settings", id="dialog_title")
+            yield Static(tr("Template search"), id="dialog_title")
             yield RadioSet(
-                RadioButton("Use PDB templates up to", id="tpl_date"),
+                RadioButton(tr("Use PDB templates through date"), id="tpl_date"),
                 RadioButton(
-                    "Use PDB templates with default cut-off date (30/09/2021)",
+                    tr("Use standard PDB cutoff · 30/09/2021"),
                     value=True,
                     id="tpl_default",
                 ),
-                RadioButton("Turn off templates", id="tpl_off"),
+                RadioButton(tr("Disable template search"), id="tpl_off"),
                 RadioButton(
-                    "Upload mapping file and mmCIF files", id="tpl_upload"
+                    tr("Provide mapped mmCIF templates"), id="tpl_upload"
                 ),
                 id="tpl_mode",
             )
             with Horizontal(id="template_date_row"):
                 yield Input(placeholder="dd/mm/yyyy", id="template_date")
             with Vertical(id="template_upload_panel"):
-                yield Static("Upload mapping file and mmCIF templates", id="template_status")
-                yield Label("Mapping JSON path")
+                yield Static(tr("Mapping JSON and mmCIF inputs"), id="template_status")
+                yield Label(tr("Mapping JSON"), id="mapping_json_label")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/query_to_hit.json", id="template_mapping_path"
                 )
-                yield Label("Directory containing mapped mmCIF files")
+                yield Label(tr("mmCIF directory"), id="mmcif_directory_label")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/templates", id="template_mmcif_dir"
                 )
                 with Horizontal(classes="dialog_row"):
-                    yield Button("Upload mapping file", id="load_template_mapping")
-                yield Label("Or add one template with explicit residue indices")
+                    yield Button(tr("Load mapping"), id="load_template_mapping")
+                yield Label(tr("Add one template by residue indices"), id="add_template_help")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/template.cif", id="template_path"
                 )
@@ -601,13 +612,13 @@ class TemplateSettingsScreen(ModalScreen):
                         placeholder="Template indices: 0,1,2", id="template_indices"
                     )
                 with Horizontal(classes="dialog_row"):
-                    yield Button("Add template", id="add_template")
+                    yield Button(tr("Add template"), id="add_template")
                 yield ListView(id="template_list")
                 with Horizontal(classes="dialog_row"):
-                    yield Button("Delete template", id="remove_template")
+                    yield Button(tr("Remove template"), id="remove_template")
             with Horizontal(classes="dialog_actions"):
-                yield Button("Cancel", id="cancel_templates")
-                yield Button("Save", id="save_templates")
+                yield Button(tr("Discard"), id="cancel_templates")
+                yield Button(tr("Save changes"), id="save_templates")
 
     def on_mount(self) -> None:
         self._apply_mode(1)
@@ -621,6 +632,24 @@ class TemplateSettingsScreen(ModalScreen):
             self.job = job
         self.templates = list(entity.templates or [])
         self._selected = None
+        self.query_one("#dialog_title", Static).update(tr("Template search"))
+        radio_labels = [
+            "Use PDB templates through date",
+            "Use standard PDB cutoff · 30/09/2021",
+            "Disable template search",
+            "Provide mapped mmCIF templates",
+        ]
+        for button, label in zip(self.query_one("#tpl_mode", RadioSet).query(RadioButton), radio_labels):
+            button.label = tr(label)
+        self.query_one("#save_templates", Button).label = tr("Save changes")
+        self.query_one("#cancel_templates", Button).label = tr("Discard")
+        self.query_one("#load_template_mapping", Button).label = tr("Load mapping")
+        self.query_one("#add_template", Button).label = tr("Add template")
+        self.query_one("#remove_template", Button).label = tr("Remove template")
+        self.query_one("#template_status", Static).update(tr("Mapping JSON and mmCIF inputs"))
+        self.query_one("#mapping_json_label", Label).update(tr("Mapping JSON"))
+        self.query_one("#mmcif_directory_label", Label).update(tr("mmCIF directory"))
+        self.query_one("#add_template_help", Label).update(tr("Add one template by residue indices"))
         self.query_one("#template_mapping_path", Input).value = ""
         self.query_one("#template_mmcif_dir", Input).value = ""
         self.query_one("#template_path", Input).value = ""

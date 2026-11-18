@@ -20,6 +20,7 @@ from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.exporter import export_server_archive
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
+from af3_tui.i18n import tr
 
 
 HISTORY_STATUSES = (
@@ -36,7 +37,7 @@ class HistoryFilterScreen(ModalScreen):
 
     CSS = """
     HistoryFilterScreen { align: center middle; }
-    #history_filter_dialog { width: 40; height: auto; border: round $primary; padding: 1 2; }
+    #history_filter_dialog { width: 44; height: auto; border: solid $primary; padding: 1 2; }
     #history_filter_choices { height: 7; }
     #history_filter_actions { height: auto; }
     """
@@ -47,14 +48,14 @@ class HistoryFilterScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="history_filter_dialog"):
-            yield Label("Filter History")
+            yield Label(tr("Filter jobs"))
             yield SelectionList(
-                *((label, value, value in self.selected) for label, value in HISTORY_STATUSES),
+                *((tr(label), value, value in self.selected) for label, value in HISTORY_STATUSES),
                 id="history_filter_choices",
             )
             with Horizontal(id="history_filter_actions"):
-                yield Button("Apply", id="btn_apply_history_filter")
-                yield Button("Cancel", id="btn_cancel_history_filter")
+                yield Button(tr("Apply filter"), id="btn_apply_history_filter")
+                yield Button(tr("Discard"), id="btn_cancel_history_filter")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_apply_history_filter":
@@ -73,7 +74,7 @@ class RenameJobScreen(ModalScreen[str]):
 
     CSS = """
     RenameJobScreen { align: center middle; }
-    #rename_job_dialog { width: 60; height: auto; border: round $primary; padding: 1 2; }
+    #rename_job_dialog { width: 52; height: auto; border: solid $primary; padding: 1 2; }
     #rename_job_title { height: auto; margin-bottom: 1; }
     #rename_job_actions { height: auto; align-horizontal: right; }
     #rename_job_actions Button { margin-left: 1; }
@@ -85,11 +86,11 @@ class RenameJobScreen(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="rename_job_dialog"):
-            yield Label("Rename job", id="rename_job_title")
+            yield Label(tr("Rename job"), id="rename_job_title")
             yield Input(value=self.current, id="rename_job_input")
             with Horizontal(id="rename_job_actions"):
-                yield Button("Cancel", id="btn_rename_job_cancel")
-                yield Button("Rename", id="btn_rename_job_confirm")
+                yield Button(tr("Discard"), id="btn_rename_job_cancel")
+                yield Button(tr("Rename"), id="btn_rename_job_confirm")
 
     def on_mount(self) -> None:
         self.query_one("#rename_job_input", Input).focus()
@@ -111,7 +112,7 @@ class DeleteJobConfirmScreen(ModalScreen[bool]):
 
     CSS = """
     DeleteJobConfirmScreen { align: center middle; }
-    #delete_job_confirm { width: 64; height: auto; border: round $primary; padding: 1 2; }
+    #delete_job_confirm { width: 56; height: auto; border: solid $primary; padding: 1 2; }
     #delete_job_confirm_message { height: auto; margin-bottom: 1; }
     #delete_job_confirm_actions { height: auto; align-horizontal: right; }
     #delete_job_confirm_actions Button { margin-left: 1; }
@@ -124,12 +125,12 @@ class DeleteJobConfirmScreen(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="delete_job_confirm"):
             yield Label(
-                f"Delete {self.job_label}? This cannot be undone.",
+                tr("Remove {job_label} permanently?", job_label=self.job_label),
                 id="delete_job_confirm_message",
             )
             with Horizontal(id="delete_job_confirm_actions"):
-                yield Button("Cancel", id="btn_delete_job_cancel")
-                yield Button("Delete", id="btn_delete_job_confirm")
+                yield Button(tr("Discard"), id="btn_delete_job_cancel")
+                yield Button(tr("Delete"), id="btn_delete_job_confirm")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_delete_job_cancel":
@@ -143,8 +144,8 @@ class DeleteJobConfirmScreen(ModalScreen[bool]):
 
 class HistoryScreen(Screen):
     BINDINGS = [
-        Binding("escape", "app.pop_screen", "Back"),
-        Binding("r", "refresh", "Refresh"),
+        Binding("escape", "app.pop_screen", tr("Back")),
+        Binding("r", "refresh", tr("Refresh")),
     ]
 
     CSS = """
@@ -153,24 +154,21 @@ class HistoryScreen(Screen):
     #history_status { width: 1fr; }
     #page_size { width: 1fr; }
     #hist_main { height: 1fr; }
-    #job_list { width: 1fr; border: solid $primary; }
-    #job_detail { width: 1fr; border: solid $accent; padding: 1; }
+    #history_sidebar { width: 2fr; min-width: 42; }
+    #job_list { width: 1fr; border: solid $primary; padding: 0 1; }
+    #job_detail { width: 3fr; border: solid $accent; padding: 1; }
     #status_panel { height: 15%; min-height: 5; }
-    #result { width: 1fr; height: 1fr; min-height: 3; border: round $primary; padding: 0 1; }
-    #result.success { border: round $success; }
-    #result.failed { border: round $error; }
-    #result.running { border: round $warning; }
-    #status_actions { width: 12; height: 1fr; margin-left: 1; }
-    #status_actions Button {
-        width: 100%;
-        height: 1fr;
-        content-align: center middle;
-    }
+    #result { width: 1fr; height: 1fr; min-height: 3; border: solid $primary; padding: 0 1; }
+    #result.success { border: solid $success; }
+    #result.failed { border: solid $error; }
+    #result.running { border: solid $warning; }
     #detail_scroll { height: 25%; border: solid $panel; }
     #detail { height: auto; }
     #information_scroll { height: 60%; border: solid $panel; }
     #information { height: auto; }
     #history_paging { height: auto; }
+    .history_actions { height: auto; }
+    .history_actions Button { width: 1fr; min-width: 8; }
     #page_info { width: 1fr; content-align: center middle; }
     """
 
@@ -196,46 +194,45 @@ class HistoryScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("Job history")
+        yield Static(tr("Job history"))
         with Horizontal(id="history_filters"):
-            yield Input(placeholder="Search History", id="history_search")
+            yield Input(placeholder=tr("Search jobs"), id="history_search")
             yield Select(
                 [
-                    ("All", "all"),
-                    *HISTORY_STATUSES,
+                    (tr("All states"), "all"),
+                    *((tr(label), value) for label, value in HISTORY_STATUSES),
                 ],
                 value="all",
                 id="history_status",
             )
-            yield Button("Status filters", id="btn_status_filters")
+            yield Button(tr("State filter"), id="btn_status_filters")
             yield Select(
-                [(f"{size} per page", str(size)) for size in (10, 25, 50)],
+                [(f"{size} rows", str(size)) for size in (10, 25, 50)],
                 value="10",
                 id="page_size",
             )
         with Horizontal(id="hist_main"):
-            with Vertical():
+            with Vertical(id="history_sidebar"):
                 yield ListView(id="job_list")
                 with Horizontal(id="history_paging"):
-                    yield Button("Previous", id="btn_previous")
+                    yield Button(tr("Prev"), id="btn_previous")
                     yield Static("0 of 0", id="page_info")
                     yield Button("Next", id="btn_next")
-                with Horizontal():
-                    yield Button("Delete", id="btn_delete")
-                    yield Button("Export", id="btn_export", disabled=True)
-                    yield Button("Clone and reuse", id="btn_clone")
-                    yield Button("Rename", id="btn_rename")
-                    yield Button("Back", id="btn_back")
+                with Horizontal(classes="history_actions"):
+                    yield Button(tr("Delete"), id="btn_delete")
+                    yield Button(tr("Export ZIP"), id="btn_export", disabled=True)
+                    yield Button(tr("Prepare again"), id="btn_clone")
+                with Horizontal(classes="history_actions"):
+                    yield Button(tr("Rename job"), id="btn_rename")
+                    yield Button(tr("Stop job"), id="btn_stop_job", disabled=True)
+                    yield Button(tr("Back"), id="btn_back")
             with Vertical(id="job_detail"):
                 with Horizontal(id="status_panel"):
-                    yield Static("Select a job to see results.", id="result")
-                    with Vertical(id="status_actions"):
-                        yield Button("Refresh", id="btn_detail_refresh", disabled=True)
-                        yield Button("Stop", id="btn_stop_job", disabled=True)
+                    yield Static(tr("Select a job to view its status."), id="result")
                 with VerticalScroll(id="detail_scroll"):
-                    yield Static("Select a job", id="detail")
+                    yield Static(tr("No job selected"), id="detail")
                 with VerticalScroll(id="information_scroll"):
-                    yield Static("Select a job to see information.", id="information")
+                    yield Static(tr("Select a job to view its input."), id="information")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -253,7 +250,7 @@ class HistoryScreen(Screen):
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "history_status":
             self._combined_statuses = None
-            self.query_one("#btn_status_filters", Button).label = "Status filters"
+            self.query_one("#btn_status_filters", Button).label = tr("State filter")
             self._page = 0
             self.action_refresh()
         elif event.select.id == "page_size":
@@ -270,7 +267,7 @@ class HistoryScreen(Screen):
         all_statuses = {value for _, value in HISTORY_STATUSES}
         self._combined_statuses = None if statuses == all_statuses else statuses
         self.query_one("#btn_status_filters", Button).label = (
-            "Status filters" if self._combined_statuses is None else f"Statuses: {len(statuses)}"
+            tr("State filter") if self._combined_statuses is None else tr("Statuses: {count}", count=len(statuses))
         )
         with self.prevent(Select.Changed):
             self.query_one("#history_status", Select).value = "all"
@@ -429,7 +426,7 @@ class HistoryScreen(Screen):
             "saved_draft": "Saved draft",
             "examples": "Example",
         }
-        status_label = labels.get(category, status.replace("_", " ").title() or "Unknown")
+        status_label = tr(labels.get(category, status.replace("_", " ").title() or "Unknown"))
         if category in {"in_progress", "completed", "failed"}:
             elapsed = self._elapsed_seconds(meta)
             if elapsed is None:
@@ -448,11 +445,10 @@ class HistoryScreen(Screen):
         else:
             elapsed_label = "—"
         job_id = meta.get("dsub_job_id") or meta.get("job_id", "?")
-        return f"{meta.get('name', '')}  |  {job_id}  |  {status_label}  |  {elapsed_label}"
+        return f"{meta.get('name', '')}  ·  {job_id}  ·  {status_label}  ·  {elapsed_label}"
 
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
-        self.query_one("#btn_detail_refresh", Button).disabled = category == "examples"
         self.query_one("#btn_stop_job", Button).disabled = not (
             category == "in_progress" and bool(meta.get("dsub_job_id"))
         )
@@ -461,7 +457,6 @@ class HistoryScreen(Screen):
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
         self._detail_text = message
-        self.query_one("#btn_detail_refresh", Button).disabled = True
         self.query_one("#btn_stop_job", Button).disabled = True
         self.query_one("#btn_export", Button).disabled = True
         self.query_one("#detail", Static).update(message)
@@ -802,8 +797,6 @@ class HistoryScreen(Screen):
             self.app.push_screen(HistoryFilterScreen(selected), self._apply_status_filter)
         elif event.button.id == "btn_delete":
             self._confirm_delete_selected()
-        elif event.button.id == "btn_detail_refresh":
-            self._refresh_selected_status()
         elif event.button.id == "btn_stop_job":
             self._stop_selected_job()
         elif event.button.id == "btn_previous":
@@ -851,7 +844,7 @@ class HistoryScreen(Screen):
 
     def _stop_job_finished(self, local_job_id: str, error: str, message: str) -> None:
         button = self.query_one("#btn_stop_job", Button)
-        button.label = "Stop"
+        button.label = tr("Stop job")
         selected = self._selected_meta()
         if selected is not None:
             self._set_detail_refresh_enabled(selected)
@@ -860,43 +853,6 @@ class HistoryScreen(Screen):
             return
         self.notify(message or f"Stop request sent for Donau job {local_job_id}.")
         self._sync_donau_statuses()
-
-    def _refresh_selected_status(self) -> None:
-        if self._selected_id is None:
-            self.notify("Select a job first", severity="warning")
-            return
-        self._set_detail_refreshing(True)
-        self._run_detail_refresh()
-
-    def _set_detail_refreshing(self, active: bool) -> None:
-        button = self.query_one("#btn_detail_refresh", Button)
-        button.label = "Refreshing…" if active else "Refresh"
-        button.disabled = active
-        if active:
-            self.query_one("#result", Static).update(
-                "[bold]Refreshing job status from Donau…[/bold]"
-            )
-
-    @work(thread=True, exclusive=True, name="detail-refresh")
-    def _run_detail_refresh(self) -> None:
-        error = None
-        meta = self._selected_meta()
-        if meta is None:
-            error = "Selected job is no longer listed"
-        else:
-            try:
-                self._sync_status_from_donau(meta)
-            except Exception as exc:
-                error = str(exc)
-        self.app.call_from_thread(self._finish_detail_refresh, error)
-
-    def _finish_detail_refresh(self, error: str | None) -> None:
-        self._set_detail_refreshing(False)
-        self.action_refresh()
-        if error:
-            self.notify(f"Refresh failed: {error}", severity="error")
-        else:
-            self.notify("Job status refreshed")
 
     def _selected_meta(self) -> dict | None:
         return next(

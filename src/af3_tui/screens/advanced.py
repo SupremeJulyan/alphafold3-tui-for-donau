@@ -17,9 +17,11 @@ from textual.widgets import (
     Input,
     Label,
     Static,
+    Select,
 )
 
-from af3_tui.backend.config import save_user_settings
+from af3_tui.backend.config import load_defaults, save_user_settings
+from af3_tui.i18n import current_language, tr
 from af3_tui.backend.flags import FlagDef, FlagRegistry
 from af3_tui.backend.models import JobSpec
 from af3_tui.path_input import PathAutocompleteInput
@@ -27,17 +29,19 @@ from af3_tui.path_input import PathAutocompleteInput
 
 class AdvancedScreen(Screen):
     BINDINGS = [
-        Binding("escape", "app.pop_screen", "Back"),
-        Binding("s", "save", "Save"),
+        Binding("escape", "app.pop_screen", tr("Back")),
+        Binding("s", "save", tr("Save")),
     ]
 
     CSS = """
-    #adv_body { padding: 1 2; }
     .section { margin-top: 1; text-style: bold; }
     .row { height: auto; margin-bottom: 1; }
     #dsub_fields { height: auto; width: 1fr; }
     .setting-field { height: auto; margin-bottom: 1; }
     #flag_help { color: $text-muted; }
+    #language { width: 1fr; }
+    #adv_body { padding: 1 3; }
+    .section { border-left: solid $primary; padding-left: 1; }
     """
 
     def __init__(self, job: JobSpec) -> None:
@@ -60,25 +64,32 @@ class AdvancedScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="adv_body"):
-            yield Static("Advanced settings")
-            yield Static("Model Path", classes="section")
+            yield Static(tr("Job configuration"))
+            yield Static(tr("Language"), classes="section")
+            yield Select(
+                [(tr("English"), "en"), (tr("简体中文"), "zh")],
+                value=load_defaults().get("language", "en"),
+                allow_blank=False,
+                id="language",
+            )
+            yield Static(tr("Model directory"), classes="section")
             yield PathAutocompleteInput(value=self.job.model_dir or "", id="model_dir")
 
-            yield Static("Donau Resources", classes="section")
+            yield Static(tr("Donau allocation"), classes="section")
             with Vertical(id="dsub_fields"):
                 with Vertical(classes="setting-field"):
-                    yield Label("Name")
+                    yield Label(tr("Name"))
                     yield Input(value=self.job.dsub.name, id="dsub_name")
                 with Vertical(classes="setting-field"):
-                    yield Label("N (cores <= 576)")
+                    yield Label(tr("N (cores <= 576)"))
                     yield Input(value=str(self.job.dsub.nprocs), id="dsub_nprocs")
                 with Vertical(classes="setting-field"):
-                    yield Label("Queue")
+                    yield Label(tr("Queue"))
                     yield Input(value=self.job.dsub.queue, id="dsub_queue")
 
-            yield Static("run_alphafold flags (from YAML registry)", classes="section")
+            yield Static(tr("run_alphafold arguments"), classes="section")
             yield Static(
-                "Add new flags in config/run_alphafold_flags.yaml — no code change.",
+                tr("Flag definitions are read from config/run_alphafold_flags.yaml."),
                 id="flag_help",
             )
             hidden_flags = {
@@ -109,11 +120,11 @@ class AdvancedScreen(Screen):
                 flags = grouped_flags.get(group, [])
                 if not flags:
                     continue
-                yield Static(f"{group_titles.get(group, group.title())} flags", classes="section")
+                yield Static(f"{tr(group_titles.get(group, group.title()))} flags", classes="section")
                 for fd in flags:
                     cur = self.job.flag_overrides.get(fd.name, fd.default)
                     wid = f"flag__{fd.name}"
-                    yield Label(f"--{fd.name}  ({fd.type})  {fd.help}")
+                    yield Label(f"--{fd.name}  ({fd.type})  {tr(fd.help)}")
                     if fd.type == "bool":
                         yield Checkbox(
                             fd.name,
@@ -124,11 +135,11 @@ class AdvancedScreen(Screen):
                         val = "" if cur is None else (
                             ",".join(str(x) for x in cur) if isinstance(cur, list) else str(cur)
                         )
-                        yield Input(value=val, id=wid, placeholder="leave empty to omit")
+                        yield Input(value=val, id=wid, placeholder=tr("leave empty to omit"))
 
             with Horizontal(classes="row"):
-                yield Button("Save & back", id="btn_save")
-                yield Button("Cancel", id="btn_cancel")
+                yield Button(tr("Save changes"), id="btn_save")
+                yield Button(tr("Discard"), id="btn_cancel")
         yield Footer()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -139,9 +150,14 @@ class AdvancedScreen(Screen):
 
     def action_save(self) -> None:
         self._apply()
+        selected_language = str(self.query_one("#language", Select).value or "en")
+        language_changed = selected_language != current_language()
+        screens = getattr(self.app, "screen_stack", [])
+        underlying_screen = screens[-2] if len(screens) > 1 else None
         try:
             save_user_settings(
                 {
+                    "language": selected_language,
                     "model_dir": self.job.model_dir,
                     "dsub": {
                         "name": self.job.dsub.name,
@@ -153,10 +169,14 @@ class AdvancedScreen(Screen):
                 }
             )
         except OSError as exc:
-            self.notify(f"Could not save advanced settings: {exc}", severity="error")
+            self.notify(tr("Could not save advanced settings: {error}", error=exc), severity="error")
             return
-        self.notify("Advanced settings saved")
+        self.notify(tr("Settings saved."))
         self.app.pop_screen()
+        if language_changed and underlying_screen is not None:
+            refresh = getattr(underlying_screen, "refresh_language", None)
+            if callable(refresh):
+                refresh()
 
     def _apply(self) -> None:
         # Pipeline execution is inferred from entity/MSA/template settings.

@@ -30,7 +30,7 @@ def load_defaults() -> Dict[str, Any]:
     settings_path = user_settings_path()
     if settings_path.is_file():
         settings = load_yaml(settings_path)
-        for key in ("model_dir", "run_data_pipeline", "run_inference"):
+        for key in ("model_dir", "run_data_pipeline", "run_inference", "language"):
             if key in settings:
                 defaults[key] = settings[key]
         for section in ("dsub", "flags"):

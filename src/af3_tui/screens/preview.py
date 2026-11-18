@@ -16,6 +16,7 @@ from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.models import EntityType, JobSpec
 from af3_tui.backend.store import JobStore
+from af3_tui.i18n import tr
 
 SEED_MIN = 1
 SEED_MAX = 2147478647
@@ -32,22 +33,22 @@ _TYPE_LABELS = {
 
 class PreviewScreen(Screen):
     BINDINGS = [
-        Binding("escape", "app.pop_screen", "Back"),
-        Binding("s", "submit", "Submit"),
-        Binding("d", "dry_run", "Dry-run"),
+        Binding("escape", "app.pop_screen", tr("Back")),
+        Binding("s", "submit", tr("Submit")),
+        Binding("d", "dry_run", tr("Dry-run")),
     ]
 
     CSS = """
-    #preview_body { height: 1fr; padding: 1 2; }
+    #preview_body { height: 1fr; padding: 2 4; }
     .form-row { height: auto; margin-bottom: 1; }
-    .form-row Label { width: 28; }
+    .form-row Label { width: 24; color: $text-muted; }
     .form-row Input { width: 1fr; }
     #name_hint, #seed_hint { height: auto; color: $text-muted; padding-left: 28; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
     #quota { height: auto; text-style: bold; margin-bottom: 1; }
     #result { height: auto; }
-    #preview_actions { height: auto; padding: 0 2; }
-    #preview_nav { height: 3; }
+    #preview_actions { height: auto; padding: 1 4; border-top: solid $primary; }
+    #preview_nav { height: auto; width: 1fr; }
     #preview_nav Button { width: 1fr; }
     #btn_submit { width: 1fr; }
     """
@@ -63,42 +64,42 @@ class PreviewScreen(Screen):
         seed_auto = not self.job.model_seeds
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
-                yield Label("Job name")
+                yield Label(tr("Job name"))
                 yield Input(value=self.job.name, id="job_name")
             yield Static(
-                "We've generated a job name for you, please edit",
+                tr("Generated name; edit if needed."),
                 id="name_hint",
             )
             with Horizontal(classes="form-row"):
-                yield Label("Seed")
-                yield Input(value=seeds, id="model_seed", placeholder="Auto")
+                yield Label(tr("Seed"))
+                yield Input(value=seeds, id="model_seed", placeholder=tr("Automatic"))
                 yield Switch(value=seed_auto, id="seed_auto")
-                yield Label("Auto")
+                yield Label(tr("Automatic"))
             yield Static(
-                f"Specify a seed between {SEED_MIN} and {SEED_MAX}",
+                tr("Seed range: {minimum}–{maximum}.", minimum=SEED_MIN, maximum=SEED_MAX),
                 id="seed_hint",
             )
-            yield Label("Summary")
+            yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
             yield Static(id="quota")
             yield Static(id="result")
-        with Vertical(id="preview_actions"):
+        with Horizontal(id="preview_actions"):
             with Horizontal(id="preview_nav"):
-                yield Button("Go back and edit this job", id="btn_back")
-            yield Button("Confirm and submit job", id="btn_submit")
+                yield Button(tr("Cancel"), id="btn_back")
+            yield Button(tr("Submit to Donau"), id="btn_submit")
         yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one("#summary_table", DataTable)
-        table.add_columns("Type", "Copies", "Sequence")
+        table.add_columns(tr("Type"), tr("Copies"), tr("Sequence"))
         for row in self._summary_rows():
             table.add_row(*row)
         self.query_one("#model_seed", Input).disabled = not self.job.model_seeds
         remaining = self._remaining_jobs()
         quota_text = (
-            "Remaining jobs: Unlimited"
+            tr("Remaining jobs: Unlimited")
             if remaining is None
-            else f"Remaining jobs: {remaining}"
+            else tr("Remaining jobs: {count}", count=remaining)
         )
         self.query_one("#quota", Static).update(quota_text)
         self._refresh_submit_state()
@@ -114,7 +115,7 @@ class PreviewScreen(Screen):
     def _summary_rows(self) -> list[tuple[str, str, str]]:
         rows: list[tuple[str, str, str]] = []
         for entity in self.job.entities:
-            type_label = _TYPE_LABELS.get(entity.entity_type, entity.entity_type.value)
+            type_label = tr(_TYPE_LABELS.get(entity.entity_type, entity.entity_type.value))
             if entity.entity_type in (EntityType.DNA, EntityType.RNA):
                 details = f"5'-{entity.sequence}-3'"
             elif entity.entity_type == EntityType.PROTEIN:
@@ -155,7 +156,7 @@ class PreviewScreen(Screen):
     def _apply_submission_fields(self) -> bool:
         name = self.query_one("#job_name", Input).value.strip()
         if not name:
-            self.notify("Name is required", severity="warning")
+            self.notify(tr("Name is required"), severity="warning")
             return False
 
         if self._seed_auto():
@@ -166,13 +167,13 @@ class PreviewScreen(Screen):
                 seeds = [int(value.strip()) for value in raw_seeds.split(",") if value.strip()]
             except ValueError:
                 self.notify(
-                    "Model seed must be an integer or comma-separated integers",
+                    tr("Model seed must be an integer or comma-separated integers"),
                     severity="error",
                 )
                 return False
             if not seeds or any(seed < SEED_MIN or seed > SEED_MAX for seed in seeds):
                 self.notify(
-                    f"Seed must be between {SEED_MIN} and {SEED_MAX}",
+                    tr("Seed range: {minimum}–{maximum}.", minimum=SEED_MIN, maximum=SEED_MAX),
                     severity="error",
                 )
                 return False

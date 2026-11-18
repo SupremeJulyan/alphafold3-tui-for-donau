@@ -43,6 +43,7 @@ from af3_tui.backend.modifications import (
 )
 from af3_tui.backend.store import JobStore
 from af3_tui.path_input import PathAutocompleteInput
+from af3_tui.i18n import tr
 
 
 class BulkSubmitConfirmScreen(ModalScreen[bool]):
@@ -89,12 +90,12 @@ class ComposeScreen(Screen):
     BINDINGS = [
         Binding("a", "add_protein", "Add protein"),
         Binding("p", "preview", "Preview"),
-        Binding("h", "history", "History"),
-        Binding("v", "advanced", "Advanced"),
+        Binding("h", "history", tr("Job Lists")),
+        Binding("v", "advanced", tr("Settings")),
         Binding("c", "clear_entities", "Clear"),
-        Binding("ctrl+e", "toggle_entity_editor", "Toggle entity"),
-        Binding("ctrl+up", "move_entity_up", "Move up"),
-        Binding("ctrl+down", "move_entity_down", "Move down"),
+        Binding("ctrl+e", "toggle_entity_editor", "Toggle entity", show=False),
+        Binding("ctrl+up", "move_entity_up", "Move up", show=False),
+        Binding("ctrl+down", "move_entity_down", "Move down", show=False),
         Binding("q", "app.quit", "Quit"),
     ]
 
@@ -102,17 +103,19 @@ class ComposeScreen(Screen):
     ComposeScreen { layout: vertical; layers: base overlay; }
     #title { text-style: bold; padding: 1 2; }
     #main { height: 1fr; padding: 0 2; }
-    #hint { height: auto; border: round $primary; padding: 1 2; margin-bottom: 1; color: $text-muted; }
-    #composer_quota { height: auto; text-align: right; }
+    #hint { height: auto; border: solid $primary; padding: 1 2; margin-bottom: 1; color: $text-muted; }
+    #composer_quota { width: 1fr; height: auto; text-align: left; }
     #editor_help { display: none; height: auto; padding: 0 2; color: $text-muted; }
     #btn_about_editor { margin-bottom: 1; }
-    #top_actions { height: auto; align-horizontal: left; }
-    #import_form { height: auto; }
+    #top_actions { height: auto; align-horizontal: right; }
+    #import_form { height: auto; border: solid $panel; padding: 1; }
     #import_title { text-style: bold; height: auto; }
     #import_path { width: 1fr; }
-    #entity_list { height: auto; max-height: 8; width: 1fr; border: round $primary; }
+    #entity_list { height: auto; max-height: 8; width: 1fr; border: solid $primary; }
     #empty_entities { color: $text-muted; padding: 1 2; }
     #entity_add { height: auto; align-horizontal: right; }
+    #main_actions { height: auto; align-horizontal: right; border-top: solid $panel; padding-top: 1; }
+    #main_actions Button { width: 1fr; min-width: 10; }
     #editor_actions { height: auto; }
     #more_menu {
         position: absolute;
@@ -122,10 +125,10 @@ class ComposeScreen(Screen):
         visibility: hidden;
         layer: overlay;
         background: $surface;
-        border: round $primary;
+        border: solid $primary;
     }
     #more_menu Button { width: 100%; }
-    #editor { height: auto; width: 1fr; border: round $accent; padding: 1; margin-top: 1; }
+    #editor { height: auto; width: 1fr; border: solid $accent; padding: 1; margin-top: 1; }
     #entity_fields { height: auto; }
     #type_field, #copies_field, #sequence_field { height: auto; }
     #type_field, #copies_field { width: 1fr; }
@@ -160,13 +163,13 @@ class ComposeScreen(Screen):
 
         yield Header()
         with VerticalScroll(id="main"):
-            yield Static(id="composer_quota")
             with Horizontal(id="top_actions", classes="row"):
-                yield Button("Upload JSON", id="btn_import")
-                yield Button("Clear", id="btn_clear")
+                yield Static(id="composer_quota")
+                yield Button(tr("Load JSON"), id="btn_import")
+                yield Button(tr("Reset form"), id="btn_clear")
             with Vertical(id="import_form", classes="row"):
-                yield Static("Upload JSON file", id="import_title")
-                yield Static("JSON format")
+                yield Static(tr("Import job file"), id="import_title")
+                yield Static(tr("Format"), id="import_format_label")
                 yield RadioSet(
                     RadioButton("AlphaFold Server", value=True, id="import_server"),
                     RadioButton("run_alphafold", id="import_alphafold"),
@@ -174,54 +177,54 @@ class ComposeScreen(Screen):
                 )
                 with Horizontal():
                     yield PathAutocompleteInput(
-                        id="import_path", placeholder="Path to JSON file"
+                        id="import_path", placeholder=tr("Path to JSON file")
                     )
-                    yield Button("Confirm", id="btn_import_confirm")
-                    yield Button("Cancel", id="btn_import_cancel")
+                    yield Button(tr("Open"), id="btn_import_confirm")
+                    yield Button(tr("Close"), id="btn_import_cancel")
                 yield Static("", id="import_status")
                 yield Static("", id="import_results")
-            yield Static("Entities")
-            yield Static("No entities yet. Add one below to get started.", id="empty_entities")
+            yield Static(tr("ENTITIES"), id="inputs_title")
+            yield Static(tr("Workspace empty · add a component to begin."), id="empty_entities")
             yield ListView(id="entity_list")
             with Vertical(id="editor"):
                 with Horizontal(id="entity_fields"):
                     with Vertical(id="type_field"):
-                        yield Label("Entity type")
+                        yield Label(tr("Entity type"), id="entity_type_label")
                         yield Select(
                             [
-                                ("Protein", EntityType.PROTEIN),
-                                ("DNA", EntityType.DNA),
-                                ("RNA", EntityType.RNA),
-                                ("Ligand", EntityType.LIGAND),
-                                ("Ion", EntityType.ION),
-                                ("CCD Code", EntityType.CCD_CODE),
+                                (tr("Protein"), EntityType.PROTEIN),
+                                (tr("DNA"), EntityType.DNA),
+                                (tr("RNA"), EntityType.RNA),
+                                (tr("Ligand"), EntityType.LIGAND),
+                                (tr("Ion"), EntityType.ION),
+                                (tr("CCD Code"), EntityType.CCD_CODE),
                             ],
                             value=EntityType.PROTEIN,
                             allow_blank=False,
                             id="ent_type",
                         )
                     with Vertical(id="copies_field"):
-                        yield Label("Copies")
+                        yield Label(tr("Copies"), id="copies_label")
                         yield Input(value="1", id="ent_copies", type="integer")
                         yield Label("", id="copies_error")
                     with Vertical(id="sequence_field"):
                         yield Label("", id="sequence_label")
-                        yield TextArea(id="ent_sequence", placeholder="Paste sequence or fasta")
+                        yield TextArea(id="ent_sequence", placeholder=tr("Paste sequence or FASTA"))
                         yield Label("", id="locked_hint")
                         yield Label("", id="sequence_error")
-                        yield Label("Ligand", id="ligand_ccd_label")
+                        yield Label(tr("Ligand CCD"), id="ligand_ccd_label")
                         yield Select(
                             [(ccd_display(c), c) for c in ligands],
                             id="ent_ccd",
                             allow_blank=True,
                         )
-                        yield Label("Or SMILES (ligand)", id="smiles_label")
+                        yield Label(tr("Or SMILES (ligand)"), id="smiles_label")
                         yield Input(id="ent_smiles", placeholder="optional SMILES")
-                        yield Label("CCD Code", id="ccd_code_label")
+                        yield Label(tr("CCD Code"), id="ccd_code_label")
                         yield Input(id="ent_ccd_code", placeholder="e.g. ATP")
                         yield Label(f"CCD version: {ccd_version()}", id="ccd_version")
                         yield Label("", id="ccd_status")
-                        yield Label("Ion", id="ion_label")
+                        yield Label(tr("Ion CCD"), id="ion_label")
                         yield Select(
                             [(ion_display(c), c) for c in ions],
                             id="ent_ion",
@@ -229,23 +232,65 @@ class ComposeScreen(Screen):
                         )
             with Vertical(id="editor_actions"):
                 with Horizontal(id="entity_add", classes="row"):
-                    yield Button("Add entity", id="btn_add_entity")
-                    yield Button("More", id="btn_more")
-            with Horizontal(classes="row"):
-                yield Button("Save job", id="btn_save_draft")
-                yield Button("Advanced", id="btn_advanced")
-                yield Button("History", id="btn_history")
-                yield Button("Continue and preview job", id="btn_preview")
+                    yield Button(tr("New"), id="btn_add_entity")
+                    yield Button(tr("Options"), id="btn_more")
+            with Horizontal(id="main_actions", classes="row"):
+                yield Button(tr("Review and Submit"), id="btn_preview")
+                yield Button(tr("Save Draft"), id="btn_save_draft")
+                yield Button(tr("Job Lists"), id="btn_history")
+                yield Button(tr("Settings"), id="btn_advanced")
 
         with Vertical(id="more_menu"):
-            yield Button("PTMs", id="btn_ptms")
-            yield Button("Custom MSA", id="btn_custom_msa")
-            yield Button("Template settings", id="btn_template_settings")
-            yield Button("Modifications", id="btn_modifications")
-            yield Button("Reverse Complement", id="btn_reverse_complement")
-            yield Button("Clear options", id="btn_clear_options")
-            yield Button("Delete", id="btn_delete")
+            yield Button(tr("Protein modifications"), id="btn_ptms")
+            yield Button(tr("Custom MSA"), id="btn_custom_msa")
+            yield Button(tr("Template search"), id="btn_template_settings")
+            yield Button(tr("Base modifications"), id="btn_modifications")
+            yield Button(tr("Reverse DNA"), id="btn_reverse_complement")
+            yield Button(tr("Reset options"), id="btn_clear_options")
+            yield Button(tr("Remove entity"), id="btn_delete")
         yield Footer()
+
+    def refresh_language(self) -> None:
+        self.query_one("#inputs_title", Static).update(tr("ENTITIES"))
+        self.query_one("#empty_entities", Static).update(
+            tr("Workspace empty · add a component to begin.")
+        )
+        self.query_one("#import_title", Static).update(tr("Import job file"))
+        self.query_one("#import_format_label", Static).update(tr("Format"))
+        labels = {
+            "#btn_import": "Load JSON",
+            "#btn_clear": "Reset form",
+            "#btn_import_confirm": "Open",
+            "#btn_import_cancel": "Close",
+            "#btn_add_entity": "New",
+            "#btn_more": "Options",
+            "#btn_preview": "Review and Submit",
+            "#btn_save_draft": "Save Draft",
+            "#btn_history": "Job Lists",
+            "#btn_advanced": "Settings",
+            "#btn_ptms": "Protein modifications",
+            "#btn_custom_msa": "Custom MSA",
+            "#btn_template_settings": "Template search",
+            "#btn_modifications": "Base modifications",
+            "#btn_reverse_complement": "Reverse DNA",
+            "#btn_clear_options": "Reset options",
+            "#btn_delete": "Remove entity",
+        }
+        for selector, label in labels.items():
+            self.query_one(selector, Button).label = tr(label)
+        self.query_one("#entity_type_label", Label).update(tr("Entity type"))
+        self.query_one("#copies_label", Label).update(tr("Copies"))
+        self.query_one("#ligand_ccd_label", Label).update(tr("Ligand CCD"))
+        self.query_one("#smiles_label", Label).update(tr("Or SMILES (ligand)"))
+        self.query_one("#ccd_code_label", Label).update(tr("CCD Code"))
+        self.query_one("#ion_label", Label).update(tr("Ion CCD"))
+        self.query_one("#ent_type", Select).set_options([
+            (tr("Protein"), EntityType.PROTEIN), (tr("DNA"), EntityType.DNA),
+            (tr("RNA"), EntityType.RNA), (tr("Ligand"), EntityType.LIGAND),
+            (tr("Ion"), EntityType.ION), (tr("CCD Code"), EntityType.CCD_CODE),
+        ])
+        self.query_one("#ent_sequence", TextArea).placeholder = tr("Paste sequence or FASTA")
+        self._refresh_quota()
 
     def on_mount(self) -> None:
         self.query_one("#import_form").display = False
@@ -530,10 +575,12 @@ class ComposeScreen(Screen):
             root = Path(self.job.jobs_root).expanduser() if self.job.jobs_root else None
             remaining = JobStore(root=root).remaining_jobs()
         except (OSError, ValueError):
-            label = "Unavailable"
+            label = tr("Unavailable")
         else:
-            label = "Unlimited" if remaining is None else str(remaining)
-        self.query_one("#composer_quota", Static).update(f"Remaining jobs: {label}")
+            label = tr("Unlimited") if remaining is None else str(remaining)
+        quota = tr("Quota: {value}", value=label)
+        token_limit = tr("Token limit: Unlimited")
+        self.query_one("#composer_quota", Static).update(f"{quota} · {token_limit}")
 
     def on_screen_resume(self) -> None:
         if not self.is_mounted:

@@ -10,6 +10,7 @@ from af3_tui.state import new_job_spec
 
 class Af3TuiApp(App[None]):
     TITLE = "AlphaFold3 TUI for Donau"
+    ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { background: $surface; }
     """
