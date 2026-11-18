@@ -227,9 +227,10 @@ class AdvancedScreen(Screen):
                         "nprocs": self.job.dsub.nprocs,
                         "nnodes": self.job.dsub.nnodes,
                     },
+                    "flag_overrides": self.job.flag_overrides,
                 }
             )
-        except OSError as exc:
+        except (OSError, ValueError, TypeError) as exc:
             self.notify(tr("Could not save advanced settings: {error}", error=exc), severity="error")
             return
         self.notify(tr("Settings saved."))

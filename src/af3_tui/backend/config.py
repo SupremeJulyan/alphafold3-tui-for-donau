@@ -45,14 +45,22 @@ def _write_model_dir_flag(value: Any) -> None:
     target = user_flag_registry_path()
     source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
     registry = load_yaml(source)
+    bundled = load_yaml(project_root() / "config" / "run_alphafold_flags.yaml")
+    bundled_model_flag = next(
+        (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
+        None,
+    )
+    if bundled_model_flag is None:
+        raise ValueError("model_dir is missing from bundled run_alphafold_flags.yaml")
     model_flag = next(
         (item for item in registry.get("flags", []) if item.get("name") == "model_dir"),
         None,
     )
     if model_flag is None:
-        raise ValueError("model_dir is missing from run_alphafold_flags.yaml")
+        registry.setdefault("flags", []).insert(0, dict(bundled_model_flag))
+        model_flag = registry["flags"][0]
 
-    bundled = load_yaml(project_root() / "config" / "run_alphafold_flags.yaml")
+    bundled = bundled
     bundled_model_flag = next(
         (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
         {},
@@ -116,6 +124,20 @@ def load_defaults() -> Dict[str, Any]:
     return defaults
 
 
+def _write_flag_defaults(overrides: Dict[str, Any]) -> None:
+    if not overrides:
+        return
+    target = user_flag_registry_path()
+    source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
+    registry = load_yaml(source)
+    by_name = {item.get("name"): item for item in registry.get("flags", []) if isinstance(item, dict)}
+    for name, value in overrides.items():
+        if name in by_name and name != "model_dir":
+            by_name[name]["default"] = value
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(registry, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
 def save_user_settings(updates: Dict[str, Any]) -> None:
     settings_path = user_settings_path()
     settings = load_yaml(settings_path) if settings_path.is_file() else {}
@@ -132,6 +154,8 @@ def save_user_settings(updates: Dict[str, Any]) -> None:
             job_settings.pop("model_dir", None)
         elif key == "dsub" and isinstance(value, dict):
             job_settings["dsub"] = {**(job_settings.get("dsub") or {}), **value}
+        elif key == "flag_overrides" and isinstance(value, dict):
+            _write_flag_defaults(value)
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     with settings_path.open("w", encoding="utf-8") as f:
