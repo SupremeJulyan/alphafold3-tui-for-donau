@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -13,6 +14,8 @@ from af3_tui.backend.models import (
     JobSpec,
     NucleicAcidModification,
     chain_ids,
+    copies_error,
+    sequence_error,
 )
 
 
@@ -264,6 +267,87 @@ def import_any_json(path: Path) -> JobSpec:
         return _af3_dict_to_jobspec(data)
 
     raise ValueError(f"Unrecognized JSON format: {path}")
+
+
+MAX_BULK_JOBS = 100
+
+
+@dataclass(frozen=True)
+class BulkJob:
+    """One entry of a multi-job upload; invalid entries keep their error text."""
+
+    index: int
+    job: Optional[JobSpec] = None
+    error: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.job is not None
+
+
+def _job_from_bulk_item(item: Any) -> JobSpec:
+    if not isinstance(item, dict):
+        raise ValueError("Job must be a JSON object")
+    sequences = item.get("sequences") or []
+    first = sequences[0] if sequences else {}
+    if item.get("dialect") == "alphafoldserver" or any(
+        key in first for key in ("proteinChain", "dnaSequence", "rnaSequence")
+    ):
+        return import_server_job(item)
+    return _af3_dict_to_jobspec(item)
+
+
+def _bulk_job_error(job: JobSpec) -> Optional[str]:
+    if not job.entities:
+        return "Job has no entities"
+    for entity in job.entities:
+        if entity.entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA):
+            message = sequence_error(entity.entity_type, entity.sequence)
+            if message:
+                return message
+        message = copies_error(entity.copies, entity.entity_type)
+        if message:
+            return message
+    try:
+        build_af3_dict(job)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def load_jobs_json(path: Path) -> List[BulkJob]:
+    """Parse a Server/AF3 JSON file holding one job or up to 100 jobs."""
+    with path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        if isinstance(data.get("jobs"), list) and not data.get("name"):
+            items = data["jobs"]
+        else:
+            items = [data]
+    elif isinstance(data, list):
+        items = data
+    else:
+        raise ValueError("Top-level JSON must be an object or a list of jobs")
+    if not items:
+        raise ValueError("No jobs to process")
+    if len(items) > MAX_BULK_JOBS:
+        raise ValueError(f"Too many jobs: {len(items)} (maximum {MAX_BULK_JOBS})")
+
+    results: List[BulkJob] = []
+    for index, item in enumerate(items, start=1):
+        job: Optional[JobSpec] = None
+        try:
+            job = _job_from_bulk_item(item)
+            raw_name = item.get("name") if isinstance(item, dict) else None
+            if not raw_name:
+                job.name = f"imported_job_{index}"
+            message = _bulk_job_error(job)
+        except Exception as exc:  # one bad job must not abort the whole batch
+            message = str(exc) or exc.__class__.__name__
+        results.append(
+            BulkJob(index=index, job=job if not message else None, error=message)
+        )
+    return results
 
 
 def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:

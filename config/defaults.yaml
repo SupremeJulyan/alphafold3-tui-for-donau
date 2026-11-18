@@ -25,10 +25,10 @@ json:
   dialect: alphafold3
   version: 1
 
-# Common CCD ligands shown in the TUI picker (Server-compatible subset + extras)
+# Common CCD ligands shown in the TUI picker (same 19 entries as Server front-end)
 ligand_ccd_choices:
-  - ATP
   - ADP
+  - ATP
   - AMP
   - GTP
   - GDP
@@ -46,7 +46,6 @@ ligand_ccd_choices:
   - CHL
   - BCL
   - BCB
-  - IPT
 
 ion_choices:
   - MG
@@ -59,3 +58,7 @@ ion_choices:
   - FE
   - CU
   - CO
+
+# Run quota shown on the preview; null means unlimited (no daily cap).
+quota:
+  daily_jobs: null

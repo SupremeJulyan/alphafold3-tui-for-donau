@@ -19,6 +19,57 @@ class EntityType(str, Enum):
     ION = "ion"
 
 
+# Per-type copies ceiling (Server front-end: sequence/CCD 1000, ligand/ion 50).
+COPIES_LIMITS = {
+    EntityType.PROTEIN: 1000,
+    EntityType.DNA: 1000,
+    EntityType.RNA: 1000,
+    EntityType.CCD_CODE: 1000,
+    EntityType.LIGAND: 50,
+    EntityType.ION: 50,
+}
+
+PROTEIN_ALLOWED = set(string.ascii_uppercase) - set("BJOUXZ")
+DNA_ALLOWED = set("ACGT")
+RNA_ALLOWED = set("ACGU")
+MIN_POLYMER_LENGTH = 4
+
+
+def copies_limit(entity_type: EntityType) -> int:
+    return COPIES_LIMITS.get(entity_type, 1000)
+
+
+def copies_error(copies: int, entity_type: EntityType) -> Optional[str]:
+    """Server-style copies message, or None when the value is in range."""
+    if copies < 1:
+        return "Below 1"
+    limit = copies_limit(entity_type)
+    if copies > limit:
+        return f"Exceeds {limit}"
+    return None
+
+
+def sequence_error(entity_type: EntityType, sequence: str) -> Optional[str]:
+    """Server-style sequence message, or None when the sequence is usable."""
+    if entity_type == EntityType.PROTEIN:
+        if set(sequence) - PROTEIN_ALLOWED:
+            return (
+                "Invalid character. The sequence must consist only of letters except "
+                "B, J, O, U, X, Z. To highlight invalid characters click outside the edit box."
+            )
+    elif entity_type == EntityType.DNA:
+        if set(sequence) - DNA_ALLOWED:
+            return "Invalid character. Allowed characters: A, C, G, T"
+    elif entity_type == EntityType.RNA:
+        if set(sequence) - RNA_ALLOWED:
+            return "Invalid character. Allowed characters: A, C, G, U"
+    else:
+        return None
+    if 0 < len(sequence) < MIN_POLYMER_LENGTH:
+        return f"Entry under {MIN_POLYMER_LENGTH} amino acids"
+    return None
+
+
 class ProteinModification(BaseModel):
     """A protein post-translational modification in AF3 input format."""
 
@@ -62,7 +113,7 @@ class EntitySpec(BaseModel):
 
     entity_type: EntityType
     sequence: str = ""
-    copies: int = Field(default=1, ge=1, le=64)
+    copies: int = Field(default=1, ge=1)
     # Ligand: CCD code (without CCD_ prefix) or SMILES
     ccd_code: str = ""
     smiles: str = ""
@@ -169,7 +220,7 @@ class JobSpec(BaseModel):
     @classmethod
     def _sanitize_name(cls, v: str) -> str:
         v = (v or "af3_job").strip()
-        v = re.sub(r"[^\w.\-]+", "_", v)
+        v = re.sub(r"[^\w.:\-]+", "_", v)
         return v[:120] or "af3_job"
 
     @property

@@ -2,24 +2,42 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
-    Checkbox,
     Input,
     Label,
     ListItem,
     ListView,
+    RadioButton,
+    RadioSet,
+    Select,
     Static,
     TextArea,
 )
 
-from af3_tui.backend.models import EntitySpec, NucleicAcidModification, ProteinModification, TemplateSpec
+from af3_tui.backend.models import (
+    EntitySpec,
+    EntityType,
+    NucleicAcidModification,
+    ProteinModification,
+    TemplateSpec,
+)
+from af3_tui.backend.modifications import (
+    ModificationChoice,
+    dna_choices,
+    glycan_roots,
+    nucleic_modification_label,
+    protein_choices,
+    protein_modification_label,
+    rna_choices,
+)
 from af3_tui.path_input import PathAutocompleteInput
 
 
@@ -36,300 +54,603 @@ ModalScreen { align: center middle; }
 }
 #dialog_title { text-style: bold; height: auto; margin-bottom: 1; }
 #dialog_help { color: $text-muted; height: auto; margin-bottom: 1; }
+#learn_more { color: $text-muted; height: auto; margin-bottom: 1; }
 .dialog_row { height: auto; margin-bottom: 1; }
-#ptm_code, #ptm_position, #na_mod_code, #na_mod_position { width: 1fr; }
-#ptm_list, #na_mod_list, #template_list { height: 7; border: round $primary; margin-bottom: 1; }
+#ptm_target, #na_mod_target { width: auto; min-width: 10; padding: 0 1; }
+#ptm_choice, #ptm_glycan_root, #na_mod_choice { width: 2fr; }
+#residue_strip { height: 5; margin-bottom: 1; }
+.residue { min-width: 3; width: 3; height: 3; margin: 0; padding: 0; }
+.residue.modified { text-style: bold; }
+#residue_pager { height: auto; margin-bottom: 1; }
+#residue_pager Static { width: 1fr; padding: 1 0; }
+#ptm_glycan_row { height: auto; margin-bottom: 1; }
+#ptm_list, #na_mod_list, #template_list, #applied_mods { height: 6; border: round $primary; margin-bottom: 1; }
 #msa_dialog { height: 90%; }
-#msa_scroll { height: 1fr; }
-#unpaired_msa, #paired_msa { height: 10; margin-bottom: 1; }
-#template_path { width: 1fr; }
+.msa_mode { height: auto; margin-bottom: 1; }
+#msa_uploads { height: auto; margin-bottom: 1; }
+#msa_paired_path, #msa_unpaired_path, #template_path { width: 1fr; }
 #query_indices, #template_indices { width: 1fr; }
+#msa_status, #template_status { height: auto; color: $text-muted; }
+#template_date_row { height: auto; margin-bottom: 1; }
+#template_date { width: 1fr; }
+#template_upload_panel { height: auto; }
 .dialog_actions { height: auto; align-horizontal: right; }
 .dialog_actions Button { margin-left: 1; }
 """
 
 
-class PtmEditorScreen(ModalScreen):
-    """Edit protein post-translational modifications for one entity."""
+def _press_radio(radio_set: RadioSet, index: int) -> None:
+    """Select a radio option programmatically (``pressed_index`` is read-only)."""
+    buttons = list(radio_set.query(RadioButton))
+    if 0 <= index < len(buttons):
+        buttons[index].value = True
+
+
+class _ModificationEditorBase(ModalScreen):
+    """Shared residue-strip editor used by PTMs and base modifications."""
 
     CSS = _EDITOR_CSS
+    PAGE_SIZE = 60
 
     def __init__(self, entity: EntitySpec) -> None:
         super().__init__()
         self.entity = entity
         self.modifications = list(entity.modifications)
-        self._selected: Optional[int] = None
+        self._position: Optional[int] = None
+        self._page = 0
+        self._choices: List[ModificationChoice] = []
 
+    # ---- subclass hooks -------------------------------------------------
+    def _is_protein(self) -> bool:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def _dialog_title(self) -> str:
+        raise NotImplementedError
+
+    def _warning(self) -> str:
+        raise NotImplementedError
+
+    def _label_for(self, modification) -> str:
+        raise NotImplementedError
+
+    def _choices_for(self, residue: str) -> List[ModificationChoice]:
+        raise NotImplementedError
+
+    def _make_modification(self, code: str, position: int):
+        raise NotImplementedError
+
+    def _modification_position(self, modification) -> int:
+        raise NotImplementedError
+
+    # ---- shared widget ids ---------------------------------------------
+    def _position_input_id(self) -> str:
+        return "ptm_position" if self._is_protein() else "na_mod_position"
+
+    def _choice_select_id(self) -> str:
+        return "ptm_choice" if self._is_protein() else "na_mod_choice"
+
+    def _target_id(self) -> str:
+        return "ptm_target" if self._is_protein() else "na_mod_target"
+
+    def _glycan_row_id(self) -> str:
+        return "ptm_glycan_row"
+
+    def _delete_id(self) -> str:
+        return "delete_ptm" if self._is_protein() else "delete_na_mod"
+
+    def _applied_id(self) -> str:
+        return "ptm_list" if self._is_protein() else "na_mod_list"
+
+    # ---- composition ----------------------------------------------------
     def compose(self) -> ComposeResult:
+        glycan_options = [(root.name, root.code) for root in glycan_roots()]
         with VerticalScroll(id="dialog"):
-            yield Static(f"PTMs · {self.entity.label()}", id="dialog_title")
-            yield Static(
-                "Enter a CCD component code and 1-based residue position (for example SEP, 12).",
-                id="dialog_help",
-            )
+            yield Static(self._dialog_title(), id="dialog_title")
+            yield Static(self._warning(), id="dialog_help")
+            yield Static("Learn more  ⌄", id="learn_more")
+            yield HorizontalScroll(id="residue_strip")
+            with Horizontal(id="residue_pager"):
+                yield Button("‹", id="residue_prev")
+                yield Static("", id="residue_range")
+                yield Button("›", id="residue_next")
             with Horizontal(classes="dialog_row"):
-                yield Input(placeholder="PTM CCD code, e.g. SEP", id="ptm_code")
-                yield Input(placeholder="Position", type="integer", id="ptm_position")
-                yield Button("Add", id="add_ptm", variant="primary")
-            yield ListView(id="ptm_list")
+                yield Static("Select a residue", id=self._target_id())
+                yield Select([], prompt="Select", id=self._choice_select_id())
+                yield Button("delete", id=self._delete_id())
+            with Horizontal(classes="dialog_row", id=self._glycan_row_id()):
+                yield Select(glycan_options, prompt="Root sugar", id="ptm_glycan_root")
+            yield ListView(id=self._applied_id())
             with Horizontal(classes="dialog_actions"):
-                yield Button("Remove selected", id="remove_ptm")
-                yield Button("Cancel", id="cancel_ptm")
-                yield Button("Save", id="save_ptm", variant="success")
+                yield Button("Cancel", id="cancel_mods")
+                yield Button("Save", id="save_mods")
 
-    def on_mount(self) -> None:
-        self._refresh_list()
-        self.query_one("#remove_ptm", Button).disabled = True
+    async def on_mount(self) -> None:
+        self.query_one(f"#{self._glycan_row_id()}").display = False
+        self.query_one(f"#{self._delete_id()}", Button).disabled = True
+        self.query_one(f"#{self._choice_select_id()}", Select).disabled = True
+        self.query_one("#save_mods", Button).disabled = True
+        await self._render_strip()
+        self._render_applied()
 
-    def _refresh_list(self) -> None:
-        view = self.query_one("#ptm_list", ListView)
-        view.clear()
-        for modification in self.modifications:
-            view.append(
-                ListItem(
-                    Label(
-                        f"{modification.ptm_type} at residue {modification.ptm_position}"
-                    )
-                )
-            )
-        if self._selected is not None and self._selected >= len(self.modifications):
-            self._selected = None
-        self.query_one("#remove_ptm", Button).disabled = self._selected is None
-
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        if event.list_view.id != "ptm_list":
-            return
-        self._selected = event.list_view.index
-        self.query_one("#remove_ptm", Button).disabled = self._selected is None
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id
-        if button_id == "add_ptm":
-            ptm_type = self.query_one("#ptm_code", Input).value.strip().upper()
-            raw_position = self.query_one("#ptm_position", Input).value.strip()
-            try:
-                position = int(raw_position)
-            except ValueError:
-                self.notify("Enter a 1-based residue position", severity="warning")
-                return
-            if not ptm_type:
-                self.notify("Enter a PTM CCD code", severity="warning")
-                return
-            if position < 1 or position > len(self.entity.sequence):
-                self.notify(
-                    f"PTM position must be between 1 and {len(self.entity.sequence)}",
-                    severity="warning",
-                )
-                return
-            self.modifications.append(
-                ProteinModification(ptm_type=ptm_type, ptm_position=position)
-            )
-            self._selected = None
-            self.query_one("#ptm_code", Input).value = ""
-            self.query_one("#ptm_position", Input).value = ""
-            self._refresh_list()
-        elif button_id == "remove_ptm":
-            if self._selected is not None:
-                del self.modifications[self._selected]
-                self._selected = None
-                self._refresh_list()
-        elif button_id == "save_ptm":
-            self.entity.modifications = list(self.modifications)
-            self.dismiss(True)
-        elif button_id == "cancel_ptm":
-            self.dismiss(False)
-
-
-class NucleicAcidModificationEditorScreen(ModalScreen):
-    """Edit base modifications for one DNA or RNA entity."""
-
-    CSS = _EDITOR_CSS
-
-    def __init__(self, entity: EntitySpec) -> None:
-        super().__init__()
+    def load_entity(self, entity: EntitySpec) -> None:
+        """Rebind this cached editor to ``entity`` before it is shown again."""
         self.entity = entity
         self.modifications = list(entity.modifications)
-        self._selected: Optional[int] = None
+        self._position = None
+        self._page = 0
+        self._choices = []
+        self.query_one("#dialog_title", Static).update(self._dialog_title())
+        self.query_one("#dialog_help", Static).update(self._warning())
+        self.query_one(f"#{self._target_id()}", Static).update("Select a residue")
+        select = self.query_one(f"#{self._choice_select_id()}", Select)
+        select.set_options([])
+        select.disabled = True
+        self.query_one(f"#{self._glycan_row_id()}").display = False
+        self.query_one(f"#{self._delete_id()}", Button).disabled = True
+        self.query_one("#save_mods", Button).disabled = True
+        self.call_later(self._render_strip)
+        self._render_applied()
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(id="dialog"):
-            yield Static(f"Modifications · {self.entity.label()}", id="dialog_title")
-            yield Static(
-                "Enter a CCD component code and 1-based base position (for example 5MC, 12).",
-                id="dialog_help",
-            )
-            with Horizontal(classes="dialog_row"):
-                yield Input(placeholder="Modification CCD code", id="na_mod_code")
-                yield Input(placeholder="Base position", type="integer", id="na_mod_position")
-                yield Button("Add", id="add_na_mod", variant="primary")
-            yield ListView(id="na_mod_list")
-            with Horizontal(classes="dialog_actions"):
-                yield Button("Remove selected", id="remove_na_mod")
-                yield Button("Cancel", id="cancel_na_mod")
-                yield Button("Save", id="save_na_mod", variant="success")
+    # ---- rendering ------------------------------------------------------
+    def _total(self) -> int:
+        return len(self.entity.sequence)
 
-    def on_mount(self) -> None:
-        self._refresh_list()
-        self.query_one("#remove_na_mod", Button).disabled = True
+    def _page_count(self) -> int:
+        total = self._total()
+        if total <= self.PAGE_SIZE:
+            return 1
+        return (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE
 
-    def _refresh_list(self) -> None:
-        view = self.query_one("#na_mod_list", ListView)
+    async def _render_strip(self) -> None:
+        strip = self.query_one("#residue_strip", HorizontalScroll)
+        await strip.remove_children()
+        total = self._total()
+        pager = self.query_one("#residue_pager")
+        pager.display = self._page_count() > 1
+        start = self._page * self.PAGE_SIZE
+        end = min(total, start + self.PAGE_SIZE)
+        buttons = []
+        for offset in range(start, end):
+            position = offset + 1
+            residue = self.entity.sequence[offset].upper()
+            button = Button(residue, id=f"residue-{position}", classes="residue")
+            button.disabled = not self._choices_for(residue)
+            if any(
+                self._modification_position(item) == position
+                for item in self.modifications
+            ):
+                button.add_class("modified")
+            buttons.append(button)
+        if buttons:
+            await strip.mount_all(buttons)
+        self.query_one("#residue_range", Static).update(
+            f"{start + 1}–{end} of {total}" if total else "0 of 0"
+        )
+        self.query_one("#residue_prev", Button).disabled = self._page <= 0
+        self.query_one("#residue_next", Button).disabled = (
+            self._page >= self._page_count() - 1
+        )
+
+    def _render_applied(self) -> None:
+        view = self.query_one(f"#{self._applied_id()}", ListView)
         view.clear()
-        for modification in self.modifications:
-            view.append(
-                ListItem(
-                    Label(
-                        f"{modification.modification_type} at base {modification.base_position}"
-                    )
-                )
-            )
-        if self._selected is not None and self._selected >= len(self.modifications):
-            self._selected = None
-        self.query_one("#remove_na_mod", Button).disabled = self._selected is None
+        for item in self.modifications:
+            view.append(ListItem(Label(self._label_for(item))))
+        has_any = bool(self.modifications)
+        self.query_one("#save_mods", Button).disabled = not has_any
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        if event.list_view.id != "na_mod_list":
-            return
-        self._selected = event.list_view.index
-        self.query_one("#remove_na_mod", Button).disabled = self._selected is None
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id
-        if button_id == "add_na_mod":
-            modification_type = self.query_one("#na_mod_code", Input).value.strip().upper()
-            raw_position = self.query_one("#na_mod_position", Input).value.strip()
-            try:
-                position = int(raw_position)
-            except ValueError:
-                self.notify("Enter a 1-based base position", severity="warning")
-                return
-            if not modification_type:
-                self.notify("Enter a modification CCD code", severity="warning")
-                return
-            if position < 1 or position > len(self.entity.sequence):
-                self.notify(
-                    f"Base position must be between 1 and {len(self.entity.sequence)}",
-                    severity="warning",
-                )
-                return
-            self.modifications.append(
-                NucleicAcidModification(
-                    modification_type=modification_type, base_position=position
-                )
-            )
-            self._selected = None
-            self.query_one("#na_mod_code", Input).value = ""
-            self.query_one("#na_mod_position", Input).value = ""
-            self._refresh_list()
-        elif button_id == "remove_na_mod":
-            if self._selected is not None:
-                del self.modifications[self._selected]
-                self._selected = None
-                self._refresh_list()
-        elif button_id == "save_na_mod":
+    # ---- interaction ----------------------------------------------------
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if button_id.startswith("residue-"):
+            self._select_position(int(button_id.split("-", 1)[1]))
+        elif button_id == self._delete_id():
+            await self._delete_current()
+        elif button_id == "residue_prev":
+            self._page = max(0, self._page - 1)
+            await self._render_strip()
+        elif button_id == "residue_next":
+            self._page = min(self._page_count() - 1, self._page + 1)
+            await self._render_strip()
+        elif button_id == "save_mods":
             self.entity.modifications = list(self.modifications)
             self.dismiss(True)
-        elif button_id == "cancel_na_mod":
+        elif button_id == "cancel_mods":
             self.dismiss(False)
+
+    def _select_position(self, position: int) -> None:
+        if position < 1 or position > self._total():
+            return
+        self._position = position
+        residue = self.entity.sequence[position - 1].upper()
+        self._choices = self._choices_for(residue)
+        self.query_one(f"#{self._target_id()}", Static).update(f"{position} {residue}")
+        select = self.query_one(f"#{self._choice_select_id()}", Select)
+        select.set_options([(choice.name, choice.code) for choice in self._choices])
+        select.disabled = not self._choices
+        existing = self._modification_at(position)
+        if existing is not None:
+            try:
+                select.value = existing.ptm_type if self._is_protein() else existing.modification_type
+            except Exception:
+                pass
+        self.query_one("#ptm_glycan_row").display = False
+        self.query_one(f"#{self._delete_id()}", Button).disabled = existing is None
+
+    def _modification_at(self, position: int):
+        for item in self.modifications:
+            if self._modification_position(item) == position:
+                return item
+        return None
+
+    async def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "ptm_glycan_root":
+            choice = self._choice_for(self.query_one("#ptm_choice", Select).value)
+            root = event.value
+            if choice is not None and choice.is_glycan and isinstance(root, str) and root:
+                await self._apply_choice(root)
+            return
+        if event.select.id != self._choice_select_id():
+            return
+        choice = self._choice_for(event.value)
+        is_glycan_row = self._is_protein() and self._glycan_row_id() == "ptm_glycan_row"
+        self.query_one("#ptm_glycan_row").display = bool(
+            is_glycan_row and choice is not None and choice.is_glycan
+        )
+        if choice is None or choice.is_glycan:
+            return
+        await self._apply_choice(str(choice.code))
+
+    def _choice_for(self, code: object) -> Optional[ModificationChoice]:
+        for choice in self._choices:
+            if choice.code == code:
+                return choice
+        return None
+
+    async def _apply_choice(self, code: str) -> None:
+        if self._position is None:
+            return
+        replacement = self._make_modification(code, self._position)
+        kept = [
+            item
+            for item in self.modifications
+            if self._modification_position(item) != self._position
+        ]
+        self.modifications = sorted(
+            kept + [replacement], key=self._modification_position
+        )
+        self._render_applied()
+        await self._render_strip()
+        self.query_one(f"#{self._delete_id()}", Button).disabled = False
+
+    async def _delete_current(self) -> None:
+        if self._position is None:
+            return
+        self.modifications = [
+            item
+            for item in self.modifications
+            if self._modification_position(item) != self._position
+        ]
+        select = self.query_one(f"#{self._choice_select_id()}", Select)
+        select.clear()
+        self.query_one(f"#{self._delete_id()}", Button).disabled = True
+        self._render_applied()
+        await self._render_strip()
+
+
+class PtmEditorScreen(_ModificationEditorBase):
+    """Post-translational modifications, mirroring the Server residue strip."""
+
+    def _is_protein(self) -> bool:
+        return True
+
+    def _dialog_title(self) -> str:
+        return "Post-Translational Modifications"
+
+    def _warning(self) -> str:
+        return "Once you add PTMs and save it, you can’t edit the sequence"
+
+    def _choices_for(self, residue: str) -> List[ModificationChoice]:
+        return protein_choices(residue)
+
+    def _make_modification(self, code: str, position: int):
+        return ProteinModification(ptm_type=str(code), ptm_position=position)
+
+    def _modification_position(self, modification) -> int:
+        return modification.ptm_position
+
+    def _label_for(self, modification) -> str:
+        return protein_modification_label(
+            modification.ptm_type, modification.ptm_position, self.entity.sequence
+        )
+
+
+class NucleicAcidModificationEditorScreen(_ModificationEditorBase):
+    """Base modifications for DNA/RNA, mirroring the Server residue strip."""
+
+    def _is_protein(self) -> bool:
+        return False
+
+    def _dialog_title(self) -> str:
+        return "Modifications"
+
+    def _warning(self) -> str:
+        return "Once you add Modifications and save it, you can’t edit the sequence"
+
+    def _choices_for(self, residue: str) -> List[ModificationChoice]:
+        if self.entity.entity_type == EntityType.RNA:
+            return rna_choices(residue)
+        return dna_choices(residue)
+
+    def _make_modification(self, code: str, position: int):
+        return NucleicAcidModification(modification_type=code, base_position=position)
+
+    def _modification_position(self, modification) -> int:
+        return modification.base_position
+
+    def _label_for(self, modification) -> str:
+        return nucleic_modification_label(
+            modification.modification_type,
+            modification.base_position,
+            self.entity.sequence,
+        )
 
 
 class CustomMsaEditorScreen(ModalScreen):
-    """Edit custom paired and unpaired A3M content for one entity."""
+    """Custom MSA dialog: internal MSA (default) or paired/unpaired uploads."""
 
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
         super().__init__()
         self.entity = entity
+
+    def _upload_mode(self) -> bool:
+        return (
+            self.entity.unpaired_msa is not None
+            or self.entity.paired_msa is not None
+        )
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog", classes="msa_dialog"):
-            yield Static(f"Custom MSA · {self.entity.label()}", id="dialog_title")
-            yield Static(
-                "Paste A3M content. When either field is supplied, the data pipeline is disabled. "
-                "Leave both blank to use database search, or enable the empty-MSA option to run without MSA.",
-                id="dialog_help",
+            yield Static("Custom MSA", id="dialog_title")
+            yield RadioSet(
+                RadioButton(
+                    "Use internally computed MSA",
+                    value=not self._upload_mode(),
+                    id="msa_internal",
+                ),
+                RadioButton(" ", value=self._upload_mode(), id="msa_upload"),
+                id="msa_mode",
+                classes="msa_mode",
             )
-            with VerticalScroll(id="msa_scroll"):
-                yield Label("Unpaired MSA")
-                yield TextArea(self.entity.unpaired_msa or "", id="unpaired_msa")
-                yield Label("Paired MSA")
-                yield TextArea(self.entity.paired_msa or "", id="paired_msa")
-            yield Checkbox(
-                "Keep empty MSA fields (run without MSA database search)",
-                value=(self.entity.unpaired_msa is not None or self.entity.paired_msa is not None),
-                id="keep_empty_msa",
+            with Horizontal(id="msa_uploads"):
+                yield Button("Upload paired file", id="msa_btn_paired")
+                yield Button("Upload unpaired file", id="msa_btn_unpaired")
+            yield Label("")
+            yield Label("Paired MSA file path")
+            yield PathAutocompleteInput(
+                placeholder="/path/to/paired.a3m", id="msa_paired_path"
             )
+            yield Label("Unpaired MSA file path")
+            yield PathAutocompleteInput(
+                placeholder="/path/to/unpaired.a3m", id="msa_unpaired_path"
+            )
+            yield Static("", id="msa_status")
             with Horizontal(classes="dialog_actions"):
                 yield Button("Cancel", id="cancel_msa")
-                yield Button("Save", id="save_msa", variant="success")
+                yield Button("Save", id="save_msa")
+
+    def on_mount(self) -> None:
+        self._set_paths_visible(self._upload_mode())
+        self._refresh_save_state()
+
+    def load_entity(self, entity: EntitySpec) -> None:
+        """Rebind this cached editor to ``entity`` before it is shown again."""
+        self.entity = entity
+        self.query_one("#msa_paired_path", Input).value = ""
+        self.query_one("#msa_unpaired_path", Input).value = ""
+        upload = self._upload_mode()
+        _press_radio(self.query_one("#msa_mode", RadioSet), 1 if upload else 0)
+        self._set_paths_visible(upload)
+        self._refresh_save_state()
+
+    def _set_paths_visible(self, visible: bool) -> None:
+        self.query_one("#msa_paired_path", Input).display = visible
+        self.query_one("#msa_unpaired_path", Input).display = visible
+        # The two upload buttons stay visible in both modes (Server behaviour).
+        self.query_one("#msa_btn_paired", Button).display = True
+        self.query_one("#msa_btn_unpaired", Button).display = True
+
+    def _paths(self) -> tuple[str, str]:
+        return (
+            self.query_one("#msa_paired_path", Input).value.strip(),
+            self.query_one("#msa_unpaired_path", Input).value.strip(),
+        )
+
+    def _refresh_save_state(self) -> None:
+        radio = self.query_one("#msa_mode", RadioSet)
+        upload = radio.pressed_index == 1
+        paired, unpaired = self._paths()
+        if not upload:
+            self.query_one("#save_msa", Button).disabled = False
+            self.query_one("#msa_status", Static).update(
+                "Internal MSA will be computed by the data pipeline."
+            )
+            return
+        if not paired and not unpaired:
+            self.query_one("#save_msa", Button).disabled = True
+            self.query_one("#msa_status", Static).update(
+                "Upload at least one file to continue."
+            )
+            return
+        missing = [
+            path
+            for path in (paired, unpaired)
+            if path and not Path(path).expanduser().is_file()
+        ]
+        self.query_one("#save_msa", Button).disabled = bool(missing)
+        if missing:
+            self.query_one("#msa_status", Static).update(
+                f"File not found: {missing[0]}"
+            )
+        else:
+            self.query_one("#msa_status", Static).update("Ready to save.")
+
+    def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
+        if event.radio_set.id != "msa_mode":
+            return
+        upload = event.index == 1
+        self._set_paths_visible(upload)
+        self._refresh_save_state()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id in ("msa_paired_path", "msa_unpaired_path"):
+            self._refresh_save_state()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cancel_msa":
+        button_id = event.button.id
+        if button_id == "msa_btn_paired":
+            self.query_one("#msa_paired_path", Input).focus()
+        elif button_id == "msa_btn_unpaired":
+            self.query_one("#msa_unpaired_path", Input).focus()
+        elif button_id == "cancel_msa":
             self.dismiss(False)
-        elif event.button.id == "save_msa":
-            unpaired = self.query_one("#unpaired_msa", TextArea).text
-            paired = self.query_one("#paired_msa", TextArea).text
-            keep_empty = self.query_one("#keep_empty_msa", Checkbox).value
-            if unpaired or paired or keep_empty:
-                self.entity.unpaired_msa = unpaired
-                self.entity.paired_msa = paired
-            else:
-                self.entity.unpaired_msa = None
-                self.entity.paired_msa = None
+        elif button_id == "save_msa":
+            self._save()
+
+    def _save(self) -> None:
+        upload = self.query_one("#msa_mode", RadioSet).pressed_index == 1
+        if not upload:
+            self.entity.unpaired_msa = None
+            self.entity.paired_msa = None
             self.dismiss(True)
+            return
+        paired, unpaired = self._paths()
+        if not paired and not unpaired:
+            self.notify("Upload at least one file", severity="warning")
+            return
+        try:
+            unpaired_text = (
+                Path(unpaired).expanduser().read_text(encoding="utf-8")
+                if unpaired
+                else ""
+            )
+            paired_text = (
+                Path(paired).expanduser().read_text(encoding="utf-8")
+                if paired
+                else ""
+            )
+        except OSError as exc:
+            self.notify(f"Unable to read MSA file: {exc}", severity="error")
+            return
+        self.entity.unpaired_msa = unpaired_text
+        self.entity.paired_msa = paired_text
+        self.dismiss(True)
 
 
 class TemplateSettingsScreen(ModalScreen):
-    """Configure automatic template search or custom templates for one protein."""
+    """Template settings with the four Server radio options."""
 
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
         super().__init__()
         self.entity = entity
+        self.job = None
         self.templates = list(entity.templates or [])
         self._selected: Optional[int] = None
+        self._rest = 0
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dialog"):
-            yield Static(f"Template settings · {self.entity.label()}", id="dialog_title")
-            yield Static(
-                "Choose automatic search, or provide custom single-chain mmCIF templates. "
-                "Index lists are comma-separated and 0-based.",
-                id="dialog_help",
+            yield Static("Template settings", id="dialog_title")
+            yield RadioSet(
+                RadioButton("Use PDB templates up to", id="tpl_date"),
+                RadioButton(
+                    "Use PDB templates with default cut-off date (30/09/2021)",
+                    value=True,
+                    id="tpl_default",
+                ),
+                RadioButton("Turn off templates", id="tpl_off"),
+                RadioButton(" ", id="tpl_upload"),
+                id="tpl_mode",
             )
-            yield Checkbox(
-                "Use automatic template search (data pipeline)",
-                value=self.entity.templates is None,
-                id="auto_templates",
-            )
-            yield Button("Upload template mmCIF path", id="btn_upload_template")
-            with Vertical(id="template_path_form"):
-                yield Label("Template mmCIF file path")
+            with Horizontal(id="template_date_row"):
+                yield Input(placeholder="dd/mm/yyyy", id="template_date")
+            with Vertical(id="template_upload_panel"):
+                yield Static("Upload mmCIF files", id="template_status")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/template.cif", id="template_path"
                 )
                 with Horizontal(classes="dialog_row"):
                     yield Input(placeholder="Query indices: 0,1,2", id="query_indices")
-                    yield Input(placeholder="Template indices: 0,1,2", id="template_indices")
+                    yield Input(
+                        placeholder="Template indices: 0,1,2", id="template_indices"
+                    )
                 with Horizontal(classes="dialog_row"):
-                    yield Button("Add template", id="add_template", variant="primary")
-                    yield Button("Cancel", id="cancel_template_upload")
-            yield ListView(id="template_list")
-            with Horizontal(classes="dialog_row"):
-                yield Button("Remove selected", id="remove_template")
+                    yield Button("Upload mmCIF files", id="btn_upload_template")
+                    yield Button("Add template", id="add_template")
+                yield ListView(id="template_list")
+                with Horizontal(classes="dialog_row"):
+                    yield Button("Delete template", id="remove_template")
             with Horizontal(classes="dialog_actions"):
                 yield Button("Cancel", id="cancel_templates")
-                yield Button("Save", id="save_templates", variant="success")
+                yield Button("Save", id="save_templates")
 
     def on_mount(self) -> None:
-        self.query_one("#template_path_form").display = False
+        self._apply_mode(1)
         self._refresh_list()
         self.query_one("#remove_template", Button).disabled = True
-        self.query_one("#btn_upload_template", Button).disabled = self.query_one(
-            "#auto_templates", Checkbox
-        ).value
+
+    def load_entity(self, entity: EntitySpec, job=None) -> None:
+        """Rebind this cached editor to ``entity`` before it is shown again."""
+        self.entity = entity
+        if job is not None:
+            self.job = job
+        self.templates = list(entity.templates or [])
+        self._selected = None
+        self.query_one("#template_path", Input).value = ""
+        self.query_one("#query_indices", Input).value = ""
+        self.query_one("#template_indices", Input).value = ""
+        index = 1
+        if entity.templates is not None:
+            index = 3 if entity.templates else 2
+        else:
+            override = (
+                (self.job.flag_overrides or {}).get("max_template_date")
+                if self.job is not None
+                else None
+            )
+            if override:
+                index = 0
+                self.query_one("#template_date", Input).value = self._to_display_date(
+                    str(override)
+                )
+        _press_radio(self.query_one("#tpl_mode", RadioSet), index)
+        self._apply_mode(index)
+        self._refresh_list()
+
+    @staticmethod
+    def _to_display_date(value: str) -> str:
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return value
+        return parsed.strftime("%d/%m/%Y")
+
+    @staticmethod
+    def _to_iso_date(value: str) -> str:
+        parsed = datetime.strptime(value.strip(), "%d/%m/%Y")
+        return parsed.strftime("%Y-%m-%d")
+
+    def _apply_mode(self, index: int) -> None:
+        self.query_one("#template_date_row").display = index == 0
+        self.query_one("#template_upload_panel").display = index == 3
+
+    def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
+        if event.radio_set.id == "tpl_mode":
+            self._apply_mode(event.index)
 
     def _refresh_list(self) -> None:
         view = self.query_one("#template_list", ListView)
@@ -342,18 +663,10 @@ class TemplateSettingsScreen(ModalScreen):
             )
             view.append(
                 ListItem(
-                    Label(
-                        f"{source} · {len(template.query_indices)} residue mappings"
-                    )
+                    Label(f"{source} · {len(template.query_indices)} residue mappings")
                 )
             )
-        if self._selected is not None and self._selected >= len(self.templates):
-            self._selected = None
         self.query_one("#remove_template", Button).disabled = self._selected is None
-
-    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        if event.checkbox.id == "auto_templates":
-            self.query_one("#btn_upload_template", Button).disabled = event.value
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.list_view.id != "template_list":
@@ -404,7 +717,9 @@ class TemplateSettingsScreen(ModalScreen):
             )
             return
         if any(index >= len(self.entity.sequence) for index in query_indices):
-            self.notify("Query indices must be within the protein sequence", severity="warning")
+            self.notify(
+                "Query indices must be within the protein sequence", severity="warning"
+            )
             return
         self.templates.append(
             TemplateSpec(
@@ -418,33 +733,39 @@ class TemplateSettingsScreen(ModalScreen):
         self.query_one("#template_path", Input).value = ""
         self.query_one("#query_indices", Input).value = ""
         self.query_one("#template_indices", Input).value = ""
-        self.query_one("#template_path_form").display = False
-        self.query_one("#btn_upload_template", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
-        if button_id == "btn_upload_template":
-            self.query_one("#template_path_form").display = True
-            self.query_one("#template_path", Input).focus()
-        elif button_id == "cancel_template_upload":
-            self.query_one("#template_path", Input).value = ""
-            self.query_one("#query_indices", Input).value = ""
-            self.query_one("#template_indices", Input).value = ""
-            self.query_one("#template_path_form").display = False
-            self.query_one("#btn_upload_template", Button).focus()
-        elif button_id == "add_template":
+        if button_id in ("btn_upload_template", "add_template"):
             self._add_template()
         elif button_id == "remove_template":
-            if self._selected is not None:
+            if self._selected is not None and 0 <= self._selected < len(self.templates):
                 del self.templates[self._selected]
                 self._selected = None
                 self._refresh_list()
         elif button_id == "cancel_templates":
             self.dismiss(False)
         elif button_id == "save_templates":
-            self.entity.templates = (
-                None
-                if self.query_one("#auto_templates", Checkbox).value
-                else list(self.templates)
-            )
-            self.dismiss(True)
+            self._save()
+
+    def _save(self) -> None:
+        index = self.query_one("#tpl_mode", RadioSet).pressed_index
+        if index == 0:
+            raw = self.query_one("#template_date", Input).value
+            try:
+                iso_date = self._to_iso_date(raw)
+            except ValueError:
+                self.notify("Enter a valid date as dd/mm/yyyy", severity="error")
+                return
+            self.entity.templates = None
+            if self.job is not None:
+                self.job.flag_overrides["max_template_date"] = iso_date
+        elif index == 1:
+            self.entity.templates = None
+            if self.job is not None:
+                self.job.flag_overrides.pop("max_template_date", None)
+        elif index == 2:
+            self.entity.templates = []
+        else:
+            self.entity.templates = list(self.templates)
+        self.dismiss(True)

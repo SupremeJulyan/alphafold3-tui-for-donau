@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
     Footer,
@@ -22,11 +23,64 @@ from textual.widgets import (
     TextArea,
 )
 
+from af3_tui.backend.ccd import ccd_display, ccd_name, ccd_version, ion_display
+from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.config import load_defaults
-from af3_tui.backend.json_builder import build_af3_dict, import_any_json, parse_fasta
-from af3_tui.path_input import PathAutocompleteInput
-from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
+from af3_tui.backend.json_builder import build_af3_dict, load_jobs_json, parse_fasta
+from af3_tui.backend.models import (
+    EntitySpec,
+    EntityType,
+    JobSpec,
+    ProteinModification,
+    copies_error,
+    sequence_error,
+)
+from af3_tui.backend.modifications import (
+    nucleic_modification_label,
+    protein_modification_label,
+)
 from af3_tui.backend.store import JobStore
+from af3_tui.path_input import PathAutocompleteInput
+
+
+class BulkSubmitConfirmScreen(ModalScreen[bool]):
+    """Confirm an imported batch before submitting it to Donau."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    CSS = """
+    BulkSubmitConfirmScreen { align: center middle; }
+    #bulk_confirm { width: 64; height: auto; border: round $primary; padding: 1 2; }
+    #bulk_confirm_message { height: auto; margin-bottom: 1; }
+    #bulk_confirm_actions { height: auto; align-horizontal: right; }
+    #bulk_confirm_actions Button { margin-left: 1; }
+    """
+
+    def __init__(self, count: int) -> None:
+        super().__init__()
+        self.count = count
+
+    def compose(self):
+        noun = "job" if self.count == 1 else "jobs"
+        with Vertical(id="bulk_confirm"):
+            yield Label(
+                f"Submit {self.count} imported {noun} to Donau?",
+                id="bulk_confirm_message",
+            )
+            with Horizontal(id="bulk_confirm_actions"):
+                yield Button("Cancel", id="btn_bulk_cancel")
+                yield Button(
+                    f"Submit {self.count} {noun}", id="btn_bulk_submit"
+                )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_bulk_cancel":
+            self.dismiss(False)
+        elif event.button.id == "btn_bulk_submit":
+            self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class ComposeScreen(Screen):
@@ -36,32 +90,59 @@ class ComposeScreen(Screen):
         Binding("h", "history", "History"),
         Binding("v", "advanced", "Advanced"),
         Binding("c", "clear_entities", "Clear"),
+        Binding("ctrl+e", "toggle_entity_editor", "Toggle entity"),
+        Binding("ctrl+up", "move_entity_up", "Move up"),
+        Binding("ctrl+down", "move_entity_down", "Move down"),
         Binding("q", "app.quit", "Quit"),
     ]
 
     CSS = """
-    ComposeScreen { layout: vertical; }
+    ComposeScreen { layout: vertical; layers: base overlay; }
     #title { text-style: bold; padding: 1 2; }
     #main { height: 1fr; padding: 0 2; }
     #hint { height: auto; border: round $primary; padding: 1 2; margin-bottom: 1; color: $text-muted; }
+    #composer_quota { height: auto; text-align: right; }
+    #editor_help { display: none; height: auto; padding: 0 2; color: $text-muted; }
+    #btn_about_editor { margin-bottom: 1; }
     #top_actions { height: auto; align-horizontal: left; }
     #import_form { height: auto; }
+    #import_title { text-style: bold; height: auto; }
     #import_path { width: 1fr; }
     #entity_list { height: auto; max-height: 8; width: 1fr; border: round $primary; }
     #empty_entities { color: $text-muted; padding: 1 2; }
     #entity_add { height: auto; align-horizontal: right; }
     #editor_actions { height: auto; }
-    #more_menu { width: 28; height: auto; align-horizontal: right; }
-    #more_menu Button { width: 1fr; }
+    #more_menu {
+        position: absolute;
+        width: 28;
+        height: auto;
+        display: block;
+        visibility: hidden;
+        layer: overlay;
+        background: $surface;
+        border: round $primary;
+    }
+    #more_menu Button { width: 100%; }
     #editor { height: auto; width: 1fr; border: round $accent; padding: 1; margin-top: 1; }
     #entity_fields { height: auto; }
     #type_field, #copies_field, #sequence_field { height: auto; }
     #type_field, #copies_field { width: 1fr; }
-    #sequence_field { width: 3fr; }
+    #sequence_field { width: 3fr; min-height: 4; }
     #ent_type, #ent_copies, #ent_sequence { width: 1fr; }
     #ent_sequence { height: 3; }
+    #sequence_error, #copies_error { height: auto; }
+    #locked_hint { height: auto; }
+    #ccd_version { height: auto; color: $text-muted; }
+    #ccd_status { height: auto; }
+    #import_form Horizontal { height: auto; }
+    #import_help, #import_status { height: auto; }
+    #import_help_detail { display: none; height: auto; color: $text-muted; }
+    #import_status { color: $text-muted; width: 1fr; }
+    #import_results { height: auto; color: $text-muted; }
 
     .row { height: auto; margin-bottom: 1; }
+    .error { color: $error; }
+    .muted { color: $text-muted; }
     """
 
     def __init__(self, job: JobSpec) -> None:
@@ -69,6 +150,8 @@ class ComposeScreen(Screen):
         self.job = job
         self._selected: Optional[int] = None
         self._adding_new_entity = False
+        self._editor_open = True
+        self._import_jobs: list[JobSpec] = []
 
     def compose(self) -> ComposeResult:
         defaults = load_defaults()
@@ -78,45 +161,73 @@ class ComposeScreen(Screen):
         yield Header()
         yield Static("AlphaFold Server · Server — Donau job composer", id="title")
         with VerticalScroll(id="main"):
+            yield Static(id="composer_quota")
             yield Static(
                 "AlphaFold Server allows you to model a structure consisting of many biological molecules.",
                 id="hint",
             )
+            yield Button("Learn more", id="btn_about_editor")
+            yield Static(
+                "Add entities to describe the structure. Continue to preview the job before submitting it.",
+                id="editor_help",
+            )
             with Horizontal(id="top_actions", classes="row"):
                 yield Button("Upload JSON", id="btn_import")
                 yield Button("Clear", id="btn_clear")
-            with Horizontal(id="import_form", classes="row"):
-                yield PathAutocompleteInput(id="import_path", placeholder="/path/to/job.json")
-                yield Button("Confirm", id="btn_import_confirm", variant="primary")
-                yield Button("Cancel", id="btn_import_cancel")
+            with Vertical(id="import_form", classes="row"):
+                yield Static("Upload JSON file", id="import_title")
+                with Horizontal():
+                    yield PathAutocompleteInput(
+                        id="import_path", placeholder="Path to JSON file"
+                    )
+                    yield Button("Upload file", id="btn_import_confirm")
+                    yield Button("Cancel", id="btn_import_cancel")
+                yield Static(
+                    "You can create up to 100 jobs. All uploaded jobs are saved as drafts in history.",
+                    id="import_help",
+                )
+                yield Button("Learn more", id="btn_import_help")
+                yield Static(
+                    "Enter the path to a JSON file containing one job or a list of jobs. "
+                    "Jobs that pass validation appear under Saved draft in History.",
+                    id="import_help_detail",
+                )
+                with Horizontal():
+                    yield Static("No jobs to process", id="import_status")
+                    yield Button("No jobs to submit", id="btn_import_save", disabled=True)
+                yield Static("", id="import_results")
             yield Static("Entities")
             yield Static("No entities yet. Add one below to get started.", id="empty_entities")
             yield ListView(id="entity_list")
             with Vertical(id="editor"):
                 with Horizontal(id="entity_fields"):
                     with Vertical(id="type_field"):
-                        yield Label("Type")
+                        yield Label("Entity type")
                         yield Select(
                             [
                                 ("Protein", EntityType.PROTEIN),
                                 ("DNA", EntityType.DNA),
                                 ("RNA", EntityType.RNA),
                                 ("Ligand", EntityType.LIGAND),
-                                ("CCD Code", EntityType.CCD_CODE),
                                 ("Ion", EntityType.ION),
+                                ("CCD Code", EntityType.CCD_CODE),
                             ],
                             value=EntityType.PROTEIN,
+                            allow_blank=False,
                             id="ent_type",
                         )
                     with Vertical(id="copies_field"):
                         yield Label("Copies")
                         yield Input(value="1", id="ent_copies", type="integer")
+                        yield Label("", id="copies_error")
                     with Vertical(id="sequence_field"):
-                        yield Label("Sequence / FASTA paste", id="sequence_label")
-                        yield TextArea(id="ent_sequence")
-                        yield Label("Ligand CCD", id="ligand_ccd_label")
+                        yield Label("", id="sequence_label")
+                        yield TextArea(id="ent_sequence", placeholder="Paste sequence or fasta")
+                        yield Label("", id="locked_hint")
+                        yield Label("", id="sequence_error")
+                        yield Label("Ligand", id="ligand_ccd_label")
                         yield Select(
-                            [(c, c) for c in ligands],
+                            [(ccd_display(c), c) for c in ligands],
                             id="ent_ccd",
                             allow_blank=True,
                         )
@@ -124,65 +235,128 @@ class ComposeScreen(Screen):
                         yield Input(id="ent_smiles", placeholder="optional SMILES")
                         yield Label("CCD Code", id="ccd_code_label")
                         yield Input(id="ent_ccd_code", placeholder="e.g. ATP")
-                        yield Label("Ion CCD", id="ion_label")
+                        yield Label(f"CCD version: {ccd_version()}", id="ccd_version")
+                        yield Label("", id="ccd_status")
+                        yield Label("Ion", id="ion_label")
                         yield Select(
-                            [(c, c) for c in ions],
+                            [(ion_display(c), c) for c in ions],
                             id="ent_ion",
                             allow_blank=True,
                         )
             with Vertical(id="editor_actions"):
                 with Horizontal(id="entity_add", classes="row"):
-                    yield Button("Add entity", id="btn_add_entity", variant="primary")
+                    yield Button("Add entity", id="btn_add_entity")
                     yield Button("More", id="btn_more")
-                    yield Button("Remove", id="btn_remove", variant="error")
-                with Vertical(id="more_menu"):
-                    yield Button("PTMs", id="btn_ptms")
-                    yield Button("Custom MSA", id="btn_custom_msa")
-                    yield Button("Template settings", id="btn_template_settings")
-                    yield Button("Modifications", id="btn_modifications")
-                    yield Button("Reverse Complement", id="btn_reverse_complement")
-                    yield Button("Delete", id="btn_delete", variant="error")
             with Horizontal(classes="row"):
                 yield Button("Save job", id="btn_save_draft")
                 yield Button("Advanced", id="btn_advanced")
                 yield Button("History", id="btn_history")
-                yield Button("Preview & submit", id="btn_preview", variant="success")
+                yield Button("Continue and preview job", id="btn_preview")
 
+        with Vertical(id="more_menu"):
+            yield Button("PTMs", id="btn_ptms")
+            yield Button("Custom MSA", id="btn_custom_msa")
+            yield Button("Template settings", id="btn_template_settings")
+            yield Button("Modifications", id="btn_modifications")
+            yield Button("Reverse Complement", id="btn_reverse_complement")
+            yield Button("Delete", id="btn_delete")
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#import_form").display = False
-        self.query_one("#more_menu").display = False
+        self._refresh_quota()
+        self._set_more_menu_visible(False)
         self._refresh_list()
-        self._update_editor_fields()
+        if self.job.entities:
+            self._selected = 0
+            self.query_one("#entity_list", ListView).index = 0
+            self._load_editor(0)
+        else:
+            self._update_editor_fields()
+            self._refresh_validation()
 
+    def load_spec(self, spec: JobSpec) -> None:
+        """Replace the composer contents with ``spec`` and refresh all widgets."""
+        self.job.name = spec.name
+        self.job.entities = [entity.model_copy(deep=True) for entity in spec.entities]
+        self.job.model_seeds = list(spec.model_seeds)
+        self.job.run_data_pipeline = spec.run_data_pipeline
+        self.job.run_inference = spec.run_inference
+        self.job.flag_overrides = dict(spec.flag_overrides)
+        self.job.dsub = spec.dsub.model_copy(deep=True)
+        self.job.model_dir = spec.model_dir
+        self._adding_new_entity = False
+        self._selected = 0 if self.job.entities else None
+        self._editor_open = True
+        self._set_more_menu_visible(False)
+        self._refresh_list()
+        if self._selected is None:
+            self._reset_editor()
+        else:
+            self.query_one("#entity_list", ListView).index = self._selected
+            self._load_editor(self._selected)
+        self._update_editor_fields()
+        self._refresh_validation()
+
+
+    def _entity_item(self, index: int) -> ListItem:
+        ent = self.job.entities[index]
+        summary = self._modifications_summary(ent)
+        text = f"[{index}] {ent.label()}"
+        if summary:
+            text += f"  ·  {summary}"
+        return ListItem(Label(text))
+
+    def _sync_list_state(self) -> None:
+        if self._selected is not None and self._selected >= len(self.job.entities):
+            self._selected = None
+        self.query_one("#empty_entities", Static).display = not self.job.entities and not self._editor_open
+        self.query_one("#editor").display = self._editor_open
+        self.query_one("#btn_more", Button).display = self._editor_open
+        self.query_one("#entity_list", ListView).display = bool(self.job.entities)
+        self._update_more_options()
 
     def _refresh_list(self) -> None:
         lv = self.query_one("#entity_list", ListView)
         lv.clear()
-        for i, ent in enumerate(self.job.entities):
-            lv.append(ListItem(Label(f"[{i}] {ent.label()}")))
-        if self._selected is not None and self._selected >= len(self.job.entities):
-            self._selected = None
-        self.query_one("#empty_entities", Static).display = not self.job.entities
-        has_selection = self._selected is not None
-        self.query_one("#editor").display = True
-        self.query_one("#editor_actions").display = True
-        self.query_one("#btn_remove", Button).disabled = not has_selection
-        self.query_one("#entity_list", ListView).display = bool(self.job.entities)
-        self._update_more_options()
+        for i in range(len(self.job.entities)):
+            lv.append(self._entity_item(i))
+        self._sync_list_state()
+
+    def _append_list_item(self) -> None:
+        """Append one row instead of rebuilding the whole entity list."""
+        self.query_one("#entity_list", ListView).append(
+            self._entity_item(len(self.job.entities) - 1)
+        )
+        self._sync_list_state()
+
+    def _update_list_item(self, index: int) -> None:
+        """Refresh a single row (index, label, modification summary)."""
+        lv = self.query_one("#entity_list", ListView)
+        if index >= len(lv.children):
+            self._refresh_list()
+            return
+        label = next(iter(lv.children[index].query(Label)), None)
+        if label is not None:
+            ent = self.job.entities[index]
+            summary = self._modifications_summary(ent)
+            text = f"[{index}] {ent.label()}"
+            if summary:
+                text += f"  ·  {summary}"
+            label.update(text)
+        self._sync_list_state()
 
     def _load_editor(self, idx: int) -> None:
         if idx < 0 or idx >= len(self.job.entities):
             return
         ent = self.job.entities[idx]
         self._adding_new_entity = False
-        self.query_one("#editor").display = True
-        self.query_one("#editor_actions").display = True
-        self.query_one("#btn_remove", Button).disabled = False
+        self._editor_open = True
+        self._sync_list_state()
         self.query_one("#ent_type", Select).value = ent.entity_type
         self.query_one("#ent_copies", Input).value = str(ent.copies)
         self.query_one("#ent_sequence", TextArea).text = ent.sequence
+        self._update_sequence_placeholder()
         self.query_one("#ent_smiles", Input).value = ent.smiles
         self.query_one("#ent_ccd_code", Input).value = ent.ccd_code
         ccd_sel = self.query_one("#ent_ccd", Select)
@@ -199,6 +373,7 @@ class ComposeScreen(Screen):
                 pass
         self._update_editor_fields()
         self._update_more_options()
+        self._refresh_validation()
 
     def _existing_entity_options(self, entity_type: EntityType) -> Dict[str, Any]:
         if (
@@ -217,25 +392,30 @@ class ComposeScreen(Screen):
             "templates": current.templates,
         }
 
+    def _editor_entity_type(self) -> EntityType:
+        value = self.query_one("#ent_type", Select).value
+        return value if isinstance(value, EntityType) else EntityType.PROTEIN
+
     def _read_editor(self) -> EntitySpec:
-        et = self.query_one("#ent_type", Select).value
-        if et is Select.BLANK or et is None:
-            et = EntityType.PROTEIN
-        copies_raw = self.query_one("#ent_copies", Input).value or "1"
-        copies = max(1, int(copies_raw))
+        entity_type = self._editor_entity_type()
+        copies_raw = (self.query_one("#ent_copies", Input).value or "").strip()
+        try:
+            copies = int(copies_raw)
+        except ValueError:
+            copies = 0
+        if copies < 1:
+            raise ValueError("Below 1")
         seq = self.query_one("#ent_sequence", TextArea).text
         smiles = self.query_one("#ent_smiles", Input).value.strip()
         ccd_val = self.query_one("#ent_ccd", Select).value
         ion_val = self.query_one("#ent_ion", Select).value
         ccd_code = self.query_one("#ent_ccd_code", Input).value.strip()
-        ccd = "" if ccd_val is Select.BLANK or ccd_val is None else str(ccd_val)
-        ion = "" if ion_val is Select.BLANK or ion_val is None else str(ion_val)
-
-        entity_type = EntityType(et) if not isinstance(et, EntityType) else et
+        ccd = ccd_val if isinstance(ccd_val, str) else ""
+        ion = ion_val if isinstance(ion_val, str) else ""
         extra = self._existing_entity_options(entity_type)
         if entity_type == EntityType.ION:
             return EntitySpec(
-                entity_type=entity_type, ccd_code=ion or ccd, copies=copies, **extra
+                entity_type=entity_type, ccd_code=ion, copies=copies, **extra
             )
         if entity_type == EntityType.CCD_CODE:
             return EntitySpec(
@@ -260,38 +440,49 @@ class ComposeScreen(Screen):
         )
 
     def _update_editor_fields(self) -> None:
-        value = self.query_one("#ent_type", Select).value
-        if value is Select.BLANK or value is None:
-            entity_type = EntityType.PROTEIN
-        else:
-            entity_type = value if isinstance(value, EntityType) else EntityType(value)
+        entity_type = self._editor_entity_type()
         visible = {
             "sequence_label": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
             "ent_sequence": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
             "ligand_ccd_label": entity_type == EntityType.LIGAND,
             "ent_ccd": entity_type == EntityType.LIGAND,
-            "smiles_label": entity_type == EntityType.LIGAND,
-            "ent_smiles": entity_type == EntityType.LIGAND,
+            "smiles_label": False,
+            "ent_smiles": False,
             "ccd_code_label": entity_type == EntityType.CCD_CODE,
             "ent_ccd_code": entity_type == EntityType.CCD_CODE,
+            "ccd_version": entity_type == EntityType.CCD_CODE,
+            "ccd_status": entity_type == EntityType.CCD_CODE,
+            "locked_hint": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
+            "sequence_error": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
             "ion_label": entity_type == EntityType.ION,
             "ent_ion": entity_type == EntityType.ION,
         }
         for widget_id, shown in visible.items():
             self.query_one(f"#{widget_id}").display = shown
+        self._update_sequence_placeholder()
+
+    def _update_sequence_placeholder(self) -> None:
+        entity_type = self._editor_entity_type()
+        placeholders = {
+            EntityType.PROTEIN: "Paste sequence or fasta",
+            EntityType.DNA: "5'--3' single strand",
+            EntityType.RNA: "5'--3' single strand",
+        }
+        label = placeholders.get(entity_type, "")
+        self.query_one("#sequence_label", Label).update(label)
+        self.query_one("#ent_sequence", TextArea).placeholder = (
+            "Input" if entity_type == EntityType.PROTEIN else label
+        )
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "ent_type":
             self._update_editor_fields()
             self._update_more_options()
+        if event.select.id in ("ent_type", "ent_ccd", "ent_ion"):
+            self._refresh_validation()
 
     def _update_more_options(self) -> None:
-        value = self.query_one("#ent_type", Select).value
-        entity_type = (
-            EntityType.PROTEIN
-            if value is Select.BLANK or value is None
-            else value if isinstance(value, EntityType) else EntityType(value)
-        )
+        entity_type = self._editor_entity_type()
         selected = (
             self.job.entities[self._selected]
             if self._selected is not None and self._selected < len(self.job.entities)
@@ -300,73 +491,314 @@ class ComposeScreen(Screen):
         selected_matches = selected is not None and selected.entity_type == entity_type
         editor_entries = parse_fasta(self.query_one("#ent_sequence", TextArea).text)
         editor_sequence = editor_entries[0][1] if editor_entries else ""
-        sequence = selected.sequence if self._adding_new_entity and selected_matches else editor_sequence
-        can_edit = selected_matches and bool(sequence)
+        if self._adding_new_entity and selected_matches:
+            sequence = selected.sequence
+        else:
+            sequence = editor_sequence
+        if entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA):
+            sequence_valid = bool(sequence) and sequence_error(entity_type, sequence) is None
+        else:
+            sequence_valid = False
 
         self.query_one("#btn_more", Button).disabled = False
         protein_option_ids = ("#btn_ptms", "#btn_custom_msa", "#btn_template_settings")
         for button_id in protein_option_ids:
             button = self.query_one(button_id, Button)
             button.display = entity_type == EntityType.PROTEIN
-            button.disabled = not (entity_type == EntityType.PROTEIN and can_edit)
+            button.disabled = not (entity_type == EntityType.PROTEIN and sequence_valid)
 
         nucleotide_type = entity_type in (EntityType.DNA, EntityType.RNA)
         modifications = self.query_one("#btn_modifications", Button)
         modifications.display = nucleotide_type
-        modifications.disabled = not (nucleotide_type and can_edit)
+        modifications.disabled = not (nucleotide_type and sequence_valid)
 
         reverse_complement = self.query_one("#btn_reverse_complement", Button)
         reverse_complement.display = entity_type == EntityType.DNA
-        reverse_complement.disabled = (
-            entity_type != EntityType.DNA
-            or not editor_sequence
-            or not set(editor_sequence.upper()).issubset("ACGTRYMKBDHVN")
+        reverse_complement.disabled = not (
+            entity_type == EntityType.DNA and sequence_valid
         )
 
         delete = self.query_one("#btn_delete", Button)
-        delete.disabled = selected is None
+        delete.display = True
+        delete.disabled = False
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area.id == "ent_sequence":
             self._update_more_options()
+            self._refresh_validation()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id in ("ent_copies", "ent_ccd_code"):
+            self._refresh_validation()
+
+    def _refresh_quota(self) -> None:
+        try:
+            root = Path(self.job.jobs_root).expanduser() if self.job.jobs_root else None
+            remaining = JobStore(root=root).remaining_jobs()
+        except (OSError, ValueError):
+            label = "Unavailable"
+        else:
+            label = "Unlimited" if remaining is None else str(remaining)
+        self.query_one("#composer_quota", Static).update(f"Remaining jobs: {label}")
+
+    def on_screen_resume(self) -> None:
+        if not self.is_mounted:
+            return
+        self._refresh_quota()
+        if self._selected is not None and self._selected < len(self.job.entities):
+            self._update_list_item(self._selected)
+        else:
+            self._sync_list_state()
+        self._refresh_validation()
+
+    def _editor_sequence(self) -> str:
+        entries = parse_fasta(self.query_one("#ent_sequence", TextArea).text)
+        return entries[0][1].upper() if entries else ""
+
+    def _editor_copies(self) -> Optional[int]:
+        raw = (self.query_one("#ent_copies", Input).value or "").strip()
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+
+    def _refresh_validation(self) -> None:
+        entity_type = self._editor_entity_type()
+        polymer = entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA)
+
+        sequence_label = self.query_one("#sequence_error", Label)
+        sequence_message = (
+            sequence_error(entity_type, self._editor_sequence()) if polymer else None
+        ) or ""
+        sequence_label.update(sequence_message)
+        sequence_label.display = bool(sequence_message)
+
+        copies_label = self.query_one("#copies_error", Label)
+        copies = self._editor_copies()
+        copies_message = copies_error(copies, entity_type) if copies is not None else "Below 1"
+        copies_label.update(copies_message or "")
+        copies_label.display = bool(copies_message)
+
+        status = self.query_one("#ccd_status", Label)
+        status.display = entity_type == EntityType.CCD_CODE
+        if entity_type == EntityType.CCD_CODE:
+            code = self.query_one("#ent_ccd_code", Input).value.strip().upper()
+            name = ccd_name(code) if code else None
+            status.update(name or ("invalid CCD code" if code else ""))
+            status.set_class(bool(code and not name), "error")
+
+        self._apply_sequence_lock()
+        try:
+            entity = self._read_editor()
+        except ValueError:
+            ready = False
+        else:
+            if self._entity_has_input(entity):
+                ready = not (sequence_message or copies_message) and (
+                    entity_type != EntityType.CCD_CODE or bool(ccd_name(entity.ccd_code))
+                )
+            else:
+                ready = bool(self.job.entities) and (
+                    self._selected is None or self._adding_new_entity
+                )
+        for button_id in ("#btn_save_draft", "#btn_preview"):
+            self.query_one(button_id, Button).disabled = not ready
+
+    def _apply_sequence_lock(self) -> None:
+        ent = (
+            self.job.entities[self._selected]
+            if self._selected is not None
+            and not self._adding_new_entity
+            and self._selected < len(self.job.entities)
+            else None
+        )
+        locked = bool(ent is not None and ent.modifications)
+        self.query_one("#ent_sequence", TextArea).read_only = locked
+        hint = self.query_one("#locked_hint", Label)
+        if locked and ent.entity_type == EntityType.PROTEIN:
+            hint.update("Once you add PTMs and save it, you can’t edit the sequence")
+        elif locked:
+            hint.update(
+                "Once you add Modifications and save it, you can’t edit the sequence"
+            )
+        else:
+            hint.update("")
+        hint.display = locked
+
+    def _modifications_summary(self, ent: EntitySpec) -> str:
+        parts = []
+        for item in ent.modifications:
+            if isinstance(item, ProteinModification):
+                parts.append(
+                    protein_modification_label(item.ptm_type, item.ptm_position, ent.sequence)
+                )
+            else:
+                parts.append(
+                    nucleic_modification_label(
+                        item.modification_type, item.base_position, ent.sequence
+                    )
+                )
+        return " · ".join(parts)
 
     def _open_import_form(self) -> None:
+        self._import_jobs = []
+        self.query_one("#import_help_detail", Static).display = False
+        self.query_one("#btn_import_help", Button).label = "Learn more"
+        self._set_import_status("No jobs to process", 0)
+        results = self.query_one("#import_results", Static)
+        results.update("")
+        results.display = False
         self.query_one("#import_form").display = True
         self.query_one("#import_path", Input).focus()
 
     def _close_import_form(self) -> None:
+        self._import_jobs = []
         self.query_one("#import_path", Input).value = ""
+        self._set_import_status("No jobs to process", 0)
+        results = self.query_one("#import_results", Static)
+        results.update("")
+        results.display = False
         self.query_one("#import_form").display = False
         self.query_one("#btn_import", Button).focus()
 
-    def _import_json(self) -> bool:
+    def _set_import_status(self, message: str, count: int) -> None:
+        self.query_one("#import_status", Static).update(message)
+        button = self.query_one("#btn_import_save", Button)
+        noun = "job" if count == 1 else "jobs"
+        button.label = f"Submit {count} {noun}" if count else "No jobs to submit"
+        button.disabled = count == 0
+
+    def _parse_import(self) -> bool:
+        results = self.query_one("#import_results", Static)
+        results.update("")
+        results.display = False
         path_s = self.query_one("#import_path", Input).value.strip()
         if not path_s:
-            self.notify("Provide a JSON path", severity="warning")
+            self._set_import_status("Provide a JSON path", 0)
             return False
         try:
-            imported = import_any_json(Path(path_s))
+            entries = load_jobs_json(Path(path_s))
         except Exception as exc:
-            self.notify(f"Import failed: {exc}", severity="error")
+            self._import_jobs = []
+            self._set_import_status(f"Import failed: {exc}", 0)
             return False
-        self.job.name = imported.name
-        self.job.entities = imported.entities
-        self.job.model_seeds = list(imported.model_seeds)
-        self.job.run_data_pipeline = imported.run_data_pipeline
-        self.job.run_inference = imported.run_inference
-        self.job.flag_overrides = dict(imported.flag_overrides)
-        self.job.model_dir = imported.model_dir
-        self.job.dsub = imported.dsub
+        store = (
+            JobStore(root=Path(self.job.jobs_root).expanduser())
+            if self.job.jobs_root
+            else JobStore()
+        )
+        self._import_jobs = []
+        draft_failures = []
+        for entry in entries:
+            if entry.job is None:
+                continue
+            try:
+                store.save_draft(entry.job)
+            except OSError as exc:
+                draft_failures.append(f"job {entry.index}: {exc}")
+            else:
+                self._import_jobs.append(entry.job)
+        invalid = [entry for entry in entries if entry.job is None]
+        if invalid:
+            first = invalid[0]
+            message = (
+                f"{len(self._import_jobs)} of {len(entries)} valid · "
+                f"job {first.index}: {first.error}"
+            )
+            if len(invalid) > 1:
+                message += f" (+{len(invalid) - 1} more)"
+        else:
+            message = f"{len(entries)} jobs to process"
+        if draft_failures:
+            message = (
+                f"Saved {len(self._import_jobs)} of {len(entries)} drafts · "
+                f"{draft_failures[0]}"
+            )
+        self._set_import_status(message, len(self._import_jobs))
+        return bool(self._import_jobs)
 
-        self._selected = 0 if imported.entities else None
-        self._refresh_list()
-        if self._selected is not None:
-            self._load_editor(self._selected)
-        self.notify(f"Imported {len(imported.entities)} entities from {Path(path_s).name}")
+    def _confirm_import_submission(self) -> None:
+        if not self._import_jobs:
+            self._set_import_status("No jobs to process", 0)
+            return
+        self.app.push_screen(
+            BulkSubmitConfirmScreen(len(self._import_jobs)), self._on_bulk_confirmed
+        )
+
+    def _on_bulk_confirmed(self, confirmed: bool) -> None:
+        if confirmed:
+            self._submit_imported_jobs()
+
+    def _submit_imported_jobs(self) -> None:
+        if not self._import_jobs:
+            self._set_import_status("No jobs to process", 0)
+            return
+        store = (
+            JobStore(root=Path(self.job.jobs_root).expanduser())
+            if self.job.jobs_root
+            else JobStore()
+        )
+        submitter = DsubSubmitter(store)
+        lines = []
+        succeeded = 0
+        for index, job in enumerate(self._import_jobs, start=1):
+            try:
+                result = submitter.submit(job)
+            except Exception as exc:
+                lines.append(f"{index}. {job.name} — failed: {' '.join(str(exc).split())}")
+                continue
+            if result.ok:
+                succeeded += 1
+                detail = (
+                    f"job {result.dsub_job_id}"
+                    if result.dsub_job_id
+                    else ' '.join(result.message.split())
+                )
+                lines.append(f"{index}. {job.name} — submitted ({detail})")
+            else:
+                lines.append(
+                    f"{index}. {job.name} — failed: {' '.join(result.message.split())}"
+                )
+        summary = f"Submitted {succeeded} of {len(self._import_jobs)} jobs"
+        results = self.query_one("#import_results", Static)
+        results.update("\n".join([summary, *lines]))
+        results.display = True
+        self._set_import_status(summary, 0)
+        self._refresh_quota()
+        severity = "information" if succeeded == len(self._import_jobs) else "warning"
+        self.notify(summary, severity=severity)
+
+    def _commit_job_editor(self) -> bool:
+        self._refresh_validation()
+        if self.query_one("#btn_preview", Button).disabled:
+            try:
+                entity = self._read_editor()
+            except ValueError as exc:
+                self.notify(str(exc), severity="warning")
+            else:
+                self._validate_entity(entity)
+            return False
+        if self._selected is not None and not self._adding_new_entity:
+            return self._commit_selected_editor()
+        try:
+            entity = self._read_editor()
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return False
+        if not self._entity_has_input(entity):
+            return bool(self.job.entities)
+        if not self._validate_entity(entity):
+            return False
+        self.job.entities.append(entity)
+        self._selected = len(self.job.entities) - 1
+        self._adding_new_entity = False
+        self._append_list_item()
+        self.query_one("#entity_list", ListView).index = self._selected
+        self._refresh_validation()
         return True
 
     def _save_draft(self) -> None:
-        if not self._commit_selected_editor():
+        if not self._commit_job_editor():
             return
         store = (
             JobStore(root=Path(self.job.jobs_root).expanduser())
@@ -384,33 +816,43 @@ class ComposeScreen(Screen):
         idx = event.list_view.index
         if idx is None:
             return
+        if self._selected is not None and not self._commit_selected_editor():
+            event.list_view.index = self._selected
+            return
+        self._set_more_menu_visible(False)
         self._selected = idx
-        self._adding_new_entity = False
         self._load_editor(idx)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
         if bid == "btn_add_entity":
-            if self._selected is None or self._adding_new_entity:
-                self._add_from_editor()
+            if not self._editor_open:
+                self.action_add_protein()
                 return
-            if not self._commit_selected_editor():
+            if self._selected is None or self._adding_new_entity:
+                if not self._add_from_editor():
+                    return
+            elif not self._commit_selected_editor():
                 return
             self._adding_new_entity = True
+            self.query_one("#ent_type", Select).value = EntityType.PROTEIN
             self._reset_editor()
-        elif bid in ("btn_remove", "btn_delete"):
-            self.query_one("#more_menu").display = False
-            self._remove_selected()
+        elif bid == "btn_delete":
+            self._set_more_menu_visible(False)
+            self.action_delete_current()
         elif bid == "btn_more":
-            menu = self.query_one("#more_menu")
-            menu.display = not menu.display
+            visible = self.query_one("#more_menu").styles.visibility != "visible"
+            self._set_more_menu_visible(visible)
+            if visible:
+                self._update_more_options()
+                self._position_more_menu()
         elif bid in ("btn_ptms", "btn_custom_msa", "btn_template_settings"):
-            if not self._commit_selected_editor() or self._selected is None:
+            if not self._commit_job_editor() or self._selected is None:
                 return
             entity = self.job.entities[self._selected]
             if entity.entity_type != EntityType.PROTEIN:
                 return
-            self.query_one("#more_menu").display = False
+            self._set_more_menu_visible(False)
             from af3_tui.screens.entity_options import (
                 CustomMsaEditorScreen,
                 PtmEditorScreen,
@@ -418,30 +860,42 @@ class ComposeScreen(Screen):
             )
 
             editors = {
-                "btn_ptms": PtmEditorScreen,
-                "btn_custom_msa": CustomMsaEditorScreen,
-                "btn_template_settings": TemplateSettingsScreen,
+                "btn_ptms": ("ptms", PtmEditorScreen),
+                "btn_custom_msa": ("custom-msa", CustomMsaEditorScreen),
+                "btn_template_settings": ("template-settings", TemplateSettingsScreen),
             }
-            self.app.push_screen(editors[bid](entity))
+            key, screen_cls = editors[bid]
+            extra = {"job": self.job} if bid == "btn_template_settings" else {}
+            self._open_entity_editor(key, screen_cls, entity, **extra)
         elif bid == "btn_modifications":
-            if not self._commit_selected_editor() or self._selected is None:
+            if not self._commit_job_editor() or self._selected is None:
                 return
             entity = self.job.entities[self._selected]
             if entity.entity_type not in (EntityType.DNA, EntityType.RNA):
                 return
-            self.query_one("#more_menu").display = False
+            self._set_more_menu_visible(False)
             from af3_tui.screens.entity_options import NucleicAcidModificationEditorScreen
 
-            self.app.push_screen(NucleicAcidModificationEditorScreen(entity))
+            self._open_entity_editor("nucleic-modifications", NucleicAcidModificationEditorScreen, entity)
         elif bid == "btn_reverse_complement":
+            self._set_more_menu_visible(False)
             self._reverse_complement_dna()
         elif bid == "btn_clear":
             self.action_clear_entities()
+        elif bid == "btn_about_editor":
+            help_text = self.query_one("#editor_help", Static)
+            help_text.display = not help_text.display
+            event.button.label = "Show less" if help_text.display else "Learn more"
         elif bid == "btn_import":
             self._open_import_form()
+        elif bid == "btn_import_help":
+            help_text = self.query_one("#import_help_detail", Static)
+            help_text.display = not help_text.display
+            event.button.label = "Show less" if help_text.display else "Learn more"
         elif bid == "btn_import_confirm":
-            if self._import_json():
-                self._close_import_form()
+            self._parse_import()
+        elif bid == "btn_import_save":
+            self._confirm_import_submission()
         elif bid == "btn_import_cancel":
             self._close_import_form()
         elif bid == "btn_save_draft":
@@ -453,18 +907,57 @@ class ComposeScreen(Screen):
         elif bid == "btn_advanced":
             self.action_advanced()
 
+    def _set_more_menu_visible(self, visible: bool) -> None:
+        """Toggle the overlay without triggering a full-screen layout pass."""
+        self.query_one("#more_menu").styles.visibility = (
+            "visible" if visible else "hidden"
+        )
+
+    def _position_more_menu(self) -> None:
+        """Anchor the More menu under its button, flipping up when needed."""
+        menu = self.query_one("#more_menu")
+        button = self.query_one("#btn_more", Button)
+        width = menu.outer_size.width or 28
+        # Height is not laid out yet on the first frame; derive it from the
+        # visible options (3 rows each: 1 content + 2 border) plus the border.
+        visible_options = [child for child in menu.query(Button) if child.display]
+        height = 2 + 3 * len(visible_options)
+        x = min(button.region.x, max(0, self.size.width - width))
+        below = button.region.bottom
+        above = button.region.y - height
+        if below + height <= self.size.height or above < 0:
+            y = below
+        else:
+            y = above
+        y = max(0, min(y, max(0, self.size.height - height)))
+        menu.styles.offset = (x, y)
+
+    def _open_entity_editor(
+        self, key: str, screen_cls, entity: EntitySpec, **extra
+    ) -> None:
+        """Show a cached editor modal so reopening skips a full modal mount."""
+        name = f"entity-editor-{key}"
+        if self.app.is_screen_installed(name):
+            screen = self.app.get_screen(name)
+            self.app.push_screen(name)
+            self.app.call_after_refresh(partial(screen.load_entity, entity, **extra))
+        else:
+            self.app.install_screen(screen_cls(entity), name)
+            screen = self.app.get_screen(name)
+            self.app.push_screen(name)
+            if extra:
+                self.app.call_after_refresh(
+                    partial(screen.load_entity, entity, **extra)
+                )
+
     def _reverse_complement_dna(self) -> None:
         if self.query_one("#ent_type", Select).value != EntityType.DNA:
             return
-        sequence_input = self.query_one("#ent_sequence", TextArea)
-        entries = parse_fasta(sequence_input.text)
-        if not entries:
+        sequence = self._editor_sequence().upper()
+        if not sequence:
             self.notify("Enter a DNA sequence first", severity="warning")
             return
-
-        sequence = entries[0][1].upper()
-        complements = str.maketrans("ACGTRYMKBDHVN", "TGCAYRKMVHDBN")
-        invalid_bases = set(sequence) - set("ACGTRYMKBDHVN")
+        invalid_bases = set(sequence) - set("ACGT")
         if invalid_bases:
             self.notify(
                 f"Unsupported DNA bases: {', '.join(sorted(invalid_bases))}",
@@ -472,17 +965,26 @@ class ComposeScreen(Screen):
             )
             return
 
-        reverse_complement = sequence.translate(complements)[::-1]
-        header = (
-            next(
-                (line.strip() for line in sequence_input.text.splitlines() if line.strip().startswith(">")),
-                None,
+        if self._selected is None or self._adding_new_entity:
+            if not self._add_from_editor():
+                return
+        elif not self._commit_selected_editor():
+            return
+
+        forward = self.job.entities[self._selected]
+        reverse_complement = sequence.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        self.job.entities.append(
+            EntitySpec(
+                entity_type=EntityType.DNA,
+                sequence=reverse_complement,
+                copies=forward.copies,
             )
-            if sequence_input.text.lstrip().startswith(">")
-            else None
         )
-        sequence_input.text = f"{header}\n{reverse_complement}" if header else reverse_complement
-        self.notify("DNA sequence reverse-complemented")
+        self._selected = len(self.job.entities) - 1
+        self._adding_new_entity = False
+        self._append_list_item()
+        self._load_editor(self._selected)
+        self.notify("Added the reverse complement as a new DNA entity")
 
     def _add_blank(self, et: EntityType) -> None:
         if et == EntityType.ION:
@@ -496,9 +998,57 @@ class ComposeScreen(Screen):
         self.job.entities.append(ent)
         self._selected = len(self.job.entities) - 1
         self._adding_new_entity = False
-        self._refresh_list()
+        self._append_list_item()
         self._load_editor(self._selected)
         self.notify(f"Added {et.value}")
+
+    def action_delete_current(self) -> None:
+        if self._selected is None:
+            self._adding_new_entity = False
+            self._editor_open = False
+            self._reset_editor()
+            self._sync_list_state()
+            self.notify("Entity draft cleared")
+            return
+        self._remove_selected()
+
+    def action_toggle_entity_editor(self) -> None:
+        if not self._editor_open and self._selected is None:
+            self.action_add_protein()
+            return
+        self._editor_open = not self._editor_open
+        self._set_more_menu_visible(False)
+        self._sync_list_state()
+        if self._editor_open:
+            self.query_one("#ent_type", Select).focus()
+        elif self.job.entities:
+            self.query_one("#entity_list", ListView).focus()
+        else:
+            self.query_one("#btn_add_entity", Button).focus()
+
+    def action_move_entity_up(self) -> None:
+        self._move_selected(-1)
+
+    def action_move_entity_down(self) -> None:
+        self._move_selected(1)
+
+    def _move_selected(self, delta: int) -> None:
+        if self._selected is None or not self.job.entities:
+            return
+        target = self._selected + delta
+        if target < 0 or target >= len(self.job.entities):
+            return
+        if not self._commit_selected_editor():
+            return
+        entities = self.job.entities
+        entities[self._selected], entities[target] = (
+            entities[target],
+            entities[self._selected],
+        )
+        self._selected = target
+        self._refresh_list()
+        self._load_editor(target)
+        self.notify("Entity order updated")
 
     def _remove_selected(self) -> None:
         if self._selected is None:
@@ -508,15 +1058,12 @@ class ComposeScreen(Screen):
         del self.job.entities[removed_index]
         self._adding_new_entity = False
         self._selected = min(removed_index, len(self.job.entities) - 1) if self.job.entities else None
+        self._editor_open = self._selected is not None
         self._refresh_list()
         if self._selected is not None:
             self._load_editor(self._selected)
         else:
-            self.query_one("#ent_type", Select).value = EntityType.PROTEIN
-            self.query_one("#ent_copies", Input).value = "1"
-            self.query_one("#ent_sequence", TextArea).text = ""
-            self.query_one("#ent_smiles", Input).value = ""
-            self.query_one("#ent_ccd_code", Input).value = ""
+            self._reset_editor()
 
     def _commit_selected_editor(self) -> bool:
         if self._selected is None:
@@ -538,7 +1085,7 @@ class ComposeScreen(Screen):
         if not self._validate_entity(entity):
             return False
         self.job.entities[self._selected] = entity
-        self._refresh_list()
+        self._update_list_item(self._selected)
         return True
 
     @staticmethod
@@ -554,15 +1101,27 @@ class ComposeScreen(Screen):
             if not entity.sequence:
                 self.notify("Enter a sequence before adding the entity", severity="warning")
                 return False
+            message = sequence_error(entity.entity_type, entity.sequence)
+            if message:
+                self.notify(message, severity="error")
+                return False
         elif entity.entity_type == EntityType.LIGAND:
             if not entity.ccd_code and not entity.smiles:
                 self.notify("Enter a ligand CCD code or SMILES", severity="warning")
                 return False
-        elif entity.entity_type == EntityType.CCD_CODE and not entity.ccd_code:
-            self.notify("Enter a CCD code", severity="warning")
-            return False
+        elif entity.entity_type == EntityType.CCD_CODE:
+            if not entity.ccd_code:
+                self.notify("Enter a CCD code", severity="warning")
+                return False
+            if not ccd_name(entity.ccd_code):
+                self.notify("invalid CCD code", severity="error")
+                return False
         elif entity.entity_type == EntityType.ION and not entity.ccd_code:
             self.notify("Enter an ion CCD code", severity="warning")
+            return False
+        message = copies_error(entity.copies, entity.entity_type)
+        if message:
+            self.notify(message, severity="error")
             return False
         return True
 
@@ -573,9 +1132,10 @@ class ComposeScreen(Screen):
         self.query_one("#ent_ccd_code", Input).value = ""
         self.query_one("#ent_ccd", Select).clear()
         self.query_one("#ent_ion", Select).clear()
-        self.query_one("#more_menu").display = False
+        self._set_more_menu_visible(False)
         self._update_editor_fields()
         self._update_more_options()
+        self._refresh_validation()
 
     def _add_from_editor(self) -> bool:
         try:
@@ -588,7 +1148,7 @@ class ComposeScreen(Screen):
         self.job.entities.append(ent)
         self._selected = len(self.job.entities) - 1
         self._adding_new_entity = True
-        self._refresh_list()
+        self._append_list_item()
         self._reset_editor()
         self.notify("Entity added")
         return True
@@ -598,6 +1158,7 @@ class ComposeScreen(Screen):
             return
         self._selected = None
         self._adding_new_entity = False
+        self._editor_open = True
         self.query_one("#ent_type", Select).value = EntityType.PROTEIN
         self._refresh_list()
         self._reset_editor()
@@ -606,12 +1167,15 @@ class ComposeScreen(Screen):
         self.job.entities.clear()
         self._selected = None
         self._adding_new_entity = False
+        self._editor_open = True
         self._refresh_list()
+        self.query_one("#ent_type", Select).value = EntityType.PROTEIN
         self._reset_editor()
+        self._refresh_validation()
         self.notify("Cleared entities")
 
     def action_preview(self) -> None:
-        if not self._commit_selected_editor():
+        if not self._commit_job_editor():
             return
         model_seeds = self.job.model_seeds
         try:

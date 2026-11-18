@@ -1,0 +1,90 @@
+# Name whitelists for the PTM / nucleic-acid modification dialogs.
+# Display names and CCD codes mirror the AlphaFold Server dialogs (verified
+# 2026-11-17); `code` is the CCD code written into the alphafold3 JSON.
+# Residue/base keys are one-letter codes. Glycan chain has no single CCD code
+# and is represented by the GLYCAN sentinel plus a separate root-sugar list.
+
+protein_ptms:
+  C:
+    - {code: MCS, name: Malonyl cysteine}
+    - {code: P1L, name: S-Palmitoyl-L-cysteine}
+    - {code: SNC, name: S-Nitroso-Cysteine}
+  H:
+    - {code: NEP, name: N1-Phosphohistidine}
+    - {code: HIP, name: ND1-Phosphohistidine}
+  K:
+    - {code: ALY, name: N6-Acetyl-L-lysine}
+    - {code: MLY, name: N-Dimethyl-L-lysine}
+    - {code: M3L, name: N-Trimethyllysine}
+    - {code: MLZ, name: N6-Methyllysine}
+    - {code: LYZ, name: 5-Hydroxylysine}
+    - {code: KCR, name: N-6-Crotonyl-L-Lysine}
+    - {code: YHA, name: Homocitrulline}
+  N:
+    - {code: AHB, name: 3-Hydroxyasparagine}
+    - {code: SNN, name: L-3-Aminosuccinimide}
+    - {code: GLYCAN, name: Glycan chain}
+  P:
+    - {code: HYP, name: 4-Hydroxyproline}
+    - {code: HY3, name: 3-Hydroxyproline}
+  R:
+    - {code: DA2, name: "N3, N4-Dimethyl-L-arginine"}
+    - {code: AGM, name: 5-Methyl-L-arginine}
+    - {code: CIR, name: Citrulline}
+  S:
+    - {code: SEP, name: Phosphoserine}
+    - {code: GLYCAN, name: Glycan chain}
+  T:
+    - {code: TPO, name: Phosphothreonine}
+    - {code: GLYCAN, name: Glycan chain}
+  W:
+    - {code: TRF, name: N1-Formyl-Tryptophan}
+  Y:
+    - {code: PTR, name: O-Phospho-L-tyrosine}
+
+# Root sugar whitelist for "Glycan chain"; the selected code is written as ptmType.
+glycan_roots:
+  - {code: BGC, name: beta-D-glucopyranose}
+  - {code: BMA, name: beta-D-mannopyranose}
+  - {code: FUC, name: alpha-L-fucopyranose}
+  - {code: GLC, name: alpha-D-glucopyranose}
+  - {code: MAN, name: alpha-D-mannopyranose}
+  - {code: NAG, name: 2-acetamido-2-deoxy-beta-D-glucopyranose}
+
+dna_modifications:
+  A:
+    - {code: 6MA, name: N6-Methyl-2-Deoxy-Adenosine}
+    - {code: 3DR, name: abasic dideoxyribose}
+  C:
+    - {code: 5CM, name: 5-Methyl-2-Deoxy-Cytidine}
+    - {code: C34, name: N4-Methyl-2-Deoxy-Cytidine}
+    - {code: 5HC, name: 5-Hydroxymethyl-2-Deoxy-Cytidine}
+    - {code: 1CC, name: 5-Carboxy-2-Deoxy-Cytidine}
+    - {code: 5FC, name: 5-Formylcytosine}
+    - {code: 3DR, name: abasic dideoxyribose}
+  G:
+    - {code: 6OG, name: 6-O-Methyl Guanosine}
+    - {code: 8OG, name: 8-oxoguanine}
+    - {code: 3DR, name: abasic dideoxyribose}
+  T:
+    - {code: 3DR, name: abasic dideoxyribose}
+
+rna_modifications:
+  A:
+    - {code: 2MA, name: 2'0-Methyladenosine}
+    - {code: MA6, name: 6N-Dimethyladenosine}
+    - {code: 6MZ, name: N6-Methyladenosine}
+  C:
+    - {code: 5MC, name: 5-Methylcytidine}
+    - {code: OMC, name: 02'-Methylcytidine}
+    - {code: 4OC, name: "4N,02'-Methylcytidine"}
+    - {code: RSQ, name: 5-Formylcytosine}
+  G:
+    - {code: 2MG, name: 2N-Methylguanosine}
+    - {code: OMG, name: O2'-Methylguanosine}
+    - {code: 7MG, name: 7N-Methyl-8-Hydroguanosine}
+  U:
+    - {code: 5MU, name: 5-Methyluridine}
+    - {code: OMU, name: 02'-Methyluridine}
+    - {code: UR3, name: 3-Methyluridine}
+    - {code: PSU, name: Pseudouridine}

@@ -9,13 +9,132 @@ from threading import Lock
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, ListItem, ListView, Select, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Footer, Header, Input, Label, ListItem, ListView, Select, SelectionList, Static
 
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
+
+
+HISTORY_STATUSES = (
+    ("Completed", "completed"),
+    ("Saved draft", "saved_draft"),
+    ("In progress", "in_progress"),
+    ("Examples", "examples"),
+    ("Failed", "failed"),
+)
+
+
+class HistoryFilterScreen(ModalScreen):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    CSS = """
+    HistoryFilterScreen { align: center middle; }
+    #history_filter_dialog { width: 40; height: auto; border: round $primary; padding: 1 2; }
+    #history_filter_choices { height: 7; }
+    #history_filter_actions { height: auto; }
+    """
+
+    def __init__(self, selected: set[str]) -> None:
+        super().__init__()
+        self.selected = selected
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="history_filter_dialog"):
+            yield Label("Filter History")
+            yield SelectionList(
+                *((label, value, value in self.selected) for label, value in HISTORY_STATUSES),
+                id="history_filter_choices",
+            )
+            with Horizontal(id="history_filter_actions"):
+                yield Button("Apply", id="btn_apply_history_filter")
+                yield Button("Cancel", id="btn_cancel_history_filter")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_apply_history_filter":
+            self.dismiss(set(self.query_one(SelectionList).selected))
+        elif event.button.id == "btn_cancel_history_filter":
+            self.action_cancel()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class RenameJobScreen(ModalScreen[str]):
+    """Prompt for a new job name (Server: Rename in the row menu)."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    CSS = """
+    RenameJobScreen { align: center middle; }
+    #rename_job_dialog { width: 60; height: auto; border: round $primary; padding: 1 2; }
+    #rename_job_title { height: auto; margin-bottom: 1; }
+    #rename_job_actions { height: auto; align-horizontal: right; }
+    #rename_job_actions Button { margin-left: 1; }
+    """
+
+    def __init__(self, current: str) -> None:
+        super().__init__()
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="rename_job_dialog"):
+            yield Label("Rename job", id="rename_job_title")
+            yield Input(value=self.current, id="rename_job_input")
+            with Horizontal(id="rename_job_actions"):
+                yield Button("Cancel", id="btn_rename_job_cancel")
+                yield Button("Rename", id="btn_rename_job_confirm")
+
+    def on_mount(self) -> None:
+        self.query_one("#rename_job_input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_rename_job_cancel":
+            self.dismiss("")
+        elif event.button.id == "btn_rename_job_confirm":
+            self.dismiss(self.query_one("#rename_job_input", Input).value.strip())
+
+    def action_cancel(self) -> None:
+        self.dismiss("")
+
+
+class DeleteJobConfirmScreen(ModalScreen[bool]):
+    """Ask for confirmation before deleting one stored job."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    CSS = """
+    DeleteJobConfirmScreen { align: center middle; }
+    #delete_job_confirm { width: 64; height: auto; border: round $primary; padding: 1 2; }
+    #delete_job_confirm_message { height: auto; margin-bottom: 1; }
+    #delete_job_confirm_actions { height: auto; align-horizontal: right; }
+    #delete_job_confirm_actions Button { margin-left: 1; }
+    """
+
+    def __init__(self, job_label: str) -> None:
+        super().__init__()
+        self.job_label = job_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="delete_job_confirm"):
+            yield Label(
+                f"Delete {self.job_label}? This cannot be undone.",
+                id="delete_job_confirm_message",
+            )
+            with Horizontal(id="delete_job_confirm_actions"):
+                yield Button("Cancel", id="btn_delete_job_cancel")
+                yield Button("Delete", id="btn_delete_job_confirm")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_delete_job_cancel":
+            self.dismiss(False)
+        elif event.button.id == "btn_delete_job_confirm":
+            self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class HistoryScreen(Screen):
@@ -32,6 +151,13 @@ class HistoryScreen(Screen):
     #hist_main { height: 1fr; }
     #job_list { width: 1fr; border: solid $primary; }
     #job_detail { width: 1fr; border: solid $accent; padding: 1; }
+    #detail_scroll { height: 1fr; border: solid $panel; }
+    #detail { height: auto; }
+    #result { height: auto; min-height: 5; border: round $primary; padding: 1; }
+    #result.success { border: round $success; }
+    #result.failed { border: round $error; }
+    #result.running { border: round $warning; }
+    #btn_detail_refresh { width: 100%; margin-top: 1; }
     #history_paging { height: auto; }
     #page_info { width: 1fr; content-align: center middle; }
     """
@@ -49,9 +175,12 @@ class HistoryScreen(Screen):
         self._filtered = []
         self._page = 0
         self._page_size = 10
+        self._combined_statuses: set[str] | None = None
         self._selected_id: str | None = None
         self._last_status_error: str | None = None
         self._status_sync_lock = Lock()
+        self._log_cache: dict[tuple[str, int, int], str] = {}
+        self._detail_text: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -61,15 +190,12 @@ class HistoryScreen(Screen):
             yield Select(
                 [
                     ("All", "all"),
-                    ("Completed", "completed"),
-                    ("Saved draft", "saved_draft"),
-                    ("In progress", "in_progress"),
-                    ("Examples", "examples"),
-                    ("Failed", "failed"),
+                    *HISTORY_STATUSES,
                 ],
                 value="all",
                 id="history_status",
             )
+            yield Button("Status filters", id="btn_status_filters")
             yield Select(
                 [(f"{size} per page", str(size)) for size in (10, 25, 50)],
                 value="10",
@@ -83,15 +209,16 @@ class HistoryScreen(Screen):
                     yield Static("0 of 0", id="page_info")
                     yield Button("Next", id="btn_next")
                 with Horizontal():
-                    yield Button("Refresh", id="btn_refresh")
-                    yield Button("Clone to Compose", id="btn_clone", variant="primary")
+                    yield Button("Delete", id="btn_delete")
+                    yield Button("Download", id="btn_download")
+                    yield Button("Clone and reuse", id="btn_clone")
+                    yield Button("Rename", id="btn_rename")
                     yield Button("Back", id="btn_back")
             with Vertical(id="job_detail"):
-                yield Static("Select a job", id="detail")
-                yield Input(placeholder="New job name", id="rename_name")
-                yield Button("Rename", id="btn_rename", disabled=True)
-                yield Input(placeholder="Type job ID to delete", id="delete_confirm")
-                yield Button("Delete selected job", id="btn_delete", variant="error", disabled=True)
+                with VerticalScroll(id="detail_scroll"):
+                    yield Static("Select a job", id="detail")
+                yield Static("Select a job to see results.", id="result")
+                yield Button("Refresh", id="btn_detail_refresh", disabled=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -108,6 +235,8 @@ class HistoryScreen(Screen):
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "history_status":
+            self._combined_statuses = None
+            self.query_one("#btn_status_filters", Button).label = "Status filters"
             self._page = 0
             self.action_refresh()
         elif event.select.id == "page_size":
@@ -118,6 +247,19 @@ class HistoryScreen(Screen):
             self._page = 0
             self.action_refresh()
 
+    def _apply_status_filter(self, statuses: set[str] | None) -> None:
+        if statuses is None:
+            return
+        all_statuses = {value for _, value in HISTORY_STATUSES}
+        self._combined_statuses = None if statuses == all_statuses else statuses
+        self.query_one("#btn_status_filters", Button).label = (
+            "Status filters" if self._combined_statuses is None else f"Statuses: {len(statuses)}"
+        )
+        with self.prevent(Select.Changed):
+            self.query_one("#history_status", Select).value = "all"
+        self._page = 0
+        self.action_refresh()
+
     @staticmethod
     def _category(status: str) -> str:
         if status in {"completed", "done"}:
@@ -126,7 +268,7 @@ class HistoryScreen(Screen):
             return "saved_draft"
         if status == "example":
             return "examples"
-        if status in {"submitted", "running", "queued"}:
+        if status in {"submitted", "running", "queued", "in_progress", "pending", "waiting"}:
             return "in_progress"
         if status in {"error", "failed", "submit_failed"}:
             return "failed"
@@ -170,13 +312,16 @@ class HistoryScreen(Screen):
         selected_id = self._selected_id
         search = self.query_one("#history_search", Input).value.strip().casefold()
         status_widget = self.query_one("#history_status", Select)
-        filter_status = "all" if status_widget.value is Select.BLANK else str(status_widget.value)
+        filter_status = status_widget.value if isinstance(status_widget.value, str) else "all"
+        statuses = self._combined_statuses
+        if filter_status != "all":
+            statuses = {filter_status}
         jobs = self.store.list_jobs()
         jobs.extend(self._examples())
         self._filtered = [
             meta
             for meta in jobs
-            if (filter_status == "all" or self._category(str(meta.get("status", ""))) == filter_status)
+            if (statuses is None or self._category(str(meta.get("status", ""))) in statuses)
             and (
                 not search
                 or search in str(meta.get("name", "")).casefold()
@@ -211,7 +356,7 @@ class HistoryScreen(Screen):
         else:
             meta = self._metas[selected_index]
             self._selected_id = selected_id
-            self._set_selection_controls(meta, update_inputs=False)
+            self._set_detail_refresh_enabled(meta)
             self._render_detail(meta)
             lv.index = selected_index
 
@@ -289,21 +434,18 @@ class HistoryScreen(Screen):
         job_id = meta.get("dsub_job_id") or meta.get("job_id", "?")
         return f"{meta.get('name', '')}  |  {job_id}  |  {status_label}  |  {elapsed_label}"
 
-    def _set_selection_controls(self, meta: dict, *, update_inputs: bool) -> None:
+    def _set_detail_refresh_enabled(self, meta: dict) -> None:
         is_stored = self._category(str(meta.get("status", ""))) != "examples"
-        if update_inputs:
-            self.query_one("#rename_name", Input).value = str(meta.get("name", ""))
-            self.query_one("#delete_confirm", Input).value = ""
-        self.query_one("#btn_rename", Button).disabled = not is_stored
-        self.query_one("#btn_delete", Button).disabled = not is_stored
+        self.query_one("#btn_detail_refresh", Button).disabled = not is_stored
 
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
-        self.query_one("#rename_name", Input).value = ""
-        self.query_one("#delete_confirm", Input).value = ""
-        self.query_one("#btn_rename", Button).disabled = True
-        self.query_one("#btn_delete", Button).disabled = True
+        self._detail_text = message
+        self.query_one("#btn_detail_refresh", Button).disabled = True
         self.query_one("#detail", Static).update(message)
+        result = self.query_one("#result", Static)
+        result.remove_class("success", "failed", "running")
+        result.update("Select a job to see results.")
 
     def _stdout_path(self, meta: dict) -> Path | None:
         job_id = str(meta.get("job_id", ""))
@@ -329,46 +471,104 @@ class HistoryScreen(Screen):
         return path
 
     @staticmethod
-    def _tail_file(path: Path, line_count: int = 10) -> str:
+    def _tail_file(path: Path, line_count: int = 10, max_bytes: int = 262144) -> str:
         with path.open("rb") as stream:
             position = stream.seek(0, 2)
             blocks = []
             line_total = 0
-            while position > 0 and line_total <= line_count:
-                size = min(4096, position)
+            read_total = 0
+            while position > 0 and line_total <= line_count and read_total < max_bytes:
+                size = min(4096, position, max_bytes - read_total)
                 position -= size
                 stream.seek(position)
                 block = stream.read(size)
                 blocks.append(block)
                 line_total += block.count(b"\n")
+                read_total += size
         contents = b"".join(reversed(blocks)).decode("utf-8", errors="replace")
         return "\n".join(contents.splitlines()[-line_count:])
 
     def _render_detail(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
+        text = self._log_text(meta, category)
+        if text != self._detail_text:
+            self._detail_text = text
+            self.query_one("#detail", Static).update(text)
+        self._render_result(meta, category)
+
+    def _log_text(self, meta: dict, category: str) -> str:
+        if category == "examples":
+            return "Example job — choose Clone and reuse to duplicate it."
+        if category == "saved_draft":
+            return "Saved draft — this job has not been submitted yet."
+        if category == "failed" and not meta.get("dsub_job_id") and meta.get("submit_output"):
+            lines = str(meta["submit_output"]).splitlines()[-10:]
+            return "Submission output:\n" + "\n".join(lines)
+        path = self._stdout_path(meta)
+        if path is None:
+            return "stdout log path is unavailable."
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            tail = self._log_cache.get(key)
+            if tail is None:
+                tail = self._tail_file(path, line_count=500)
+                self._log_cache[key] = tail
+                if len(self._log_cache) > 8:
+                    self._log_cache.pop(next(iter(self._log_cache)))
+        except OSError as exc:
+            return f"Could not read stdout log {path}: {exc}"
+        header = f"{path}\n{'-' * min(len(str(path)), 80)}"
+        return f"{header}\n{tail or '(log is empty)'}"
+
+    def _render_result(self, meta: dict, category: str) -> None:
+        result = self.query_one("#result", Static)
+        result.remove_class("success", "failed", "running")
         if category == "completed":
-            output = (meta.get("paths") or {}).get("output")
-            self.query_one("#detail", Static).update(
-                f"Output path:\n{output or 'Unavailable'}"
+            output = (meta.get("paths") or {}).get("output") or "Unavailable"
+            elapsed = self._elapsed_seconds(meta)
+            runtime = self._format_duration(elapsed) if elapsed is not None else "—"
+            result.add_class("success")
+            result.update(
+                "[bold green]JOB SUCCEEDED[/bold green]\n\n"
+                "[bold]Output directory[/bold]\n"
+                f"{output}\n\n"
+                "[bold]Runtime[/bold]\n"
+                f"{runtime}"
             )
             return
-        if category in {"in_progress", "failed"}:
-            if category == "failed" and not meta.get("dsub_job_id") and meta.get("submit_output"):
-                lines = str(meta["submit_output"]).splitlines()[-10:]
-                self.query_one("#detail", Static).update("Submission output:\n" + "\n".join(lines))
-                return
-            path = self._stdout_path(meta)
-            if path is None:
-                message = "stdout log path is unavailable."
-            else:
-                try:
-                    tail = self._tail_file(path)
-                    message = f"{path}\nLast 10 lines:\n{tail or '(log is empty)'}"
-                except OSError as exc:
-                    message = f"Could not read stdout log {path}: {exc}"
-            self.query_one("#detail", Static).update(message)
+        if category == "failed":
+            details = "No failure details recorded."
+            if not meta.get("dsub_job_id") and meta.get("submit_output"):
+                lines = str(meta["submit_output"]).strip().splitlines()
+                if lines:
+                    details = lines[-1]
+            result.add_class("failed")
+            result.update(
+                "[bold red]JOB FAILED[/bold red]\n\n"
+                "[bold]Details[/bold]\n"
+                f"{details}"
+            )
             return
-        self.query_one("#detail", Static).update("Select a submitted job to view details.")
+        if category == "in_progress":
+            state = str(meta.get("donau_state") or meta.get("status") or "unknown").upper()
+            elapsed = self._elapsed_seconds(meta)
+            runtime = self._format_duration(elapsed) if elapsed is not None else "—"
+            result.add_class("running")
+            result.update(
+                "[bold yellow]JOB RUNNING[/bold yellow]\n\n"
+                "[bold]Donau state[/bold]\n"
+                f"{state}\n\n"
+                "[bold]Elapsed[/bold]\n"
+                f"{runtime}"
+            )
+            return
+        if category == "saved_draft":
+            result.update(
+                "[bold]SAVED DRAFT[/bold]\n\nThis job has not been submitted yet."
+            )
+            return
+        result.update("[bold]EXAMPLE JOB[/bold]\n\nClone and reuse to run this example.")
 
     def _refresh_selected_detail(self) -> None:
         if self._selected_id is None:
@@ -383,7 +583,13 @@ class HistoryScreen(Screen):
     def _update_elapsed_rows(self) -> None:
         lv = self.query_one("#job_list", ListView)
         for item, meta in zip(lv.children, self._metas):
-            item.query_one(Label).update(self._row_label(meta))
+            label = next(iter(item.query(Label)), None)
+            if label is None:
+                continue
+            text = self._row_label(meta)
+            if getattr(label, "_af3_row_text", None) != text:
+                label.update(text)
+                label._af3_row_text = text
 
     @work(thread=True, name="history-status-sync")
     def _sync_donau_statuses(self) -> None:
@@ -394,6 +600,35 @@ class HistoryScreen(Screen):
         finally:
             self._status_sync_lock.release()
 
+    def _sync_status_from_donau(self, meta: dict) -> dict:
+        """Query Donau for one job and persist the latest status fields."""
+        dsub_job_id = meta.get("dsub_job_id")
+        if not dsub_job_id:
+            return {}
+        info = self.submitter.query_job_info(str(dsub_job_id))
+        state = info["state"]
+        status = self.submitter.local_status(state)
+        extra = {"donau_state": state}
+        for field, key in (
+            ("start_time", "scheduler_start_time"),
+            ("end_time", "scheduler_end_time"),
+            ("wallclock_duration", "job_wallclock_duration"),
+        ):
+            if field == "wallclock_duration" and status == "in_progress":
+                continue
+            if info.get(field) is not None:
+                extra[key] = info[field]
+        updates = {"status": status, **extra}
+        if meta.get("status") != status or any(
+            meta.get(key) != value for key, value in extra.items()
+        ):
+            self.store.update_status(
+                self.store.job_dir_for(str(meta["job_id"])),
+                status,
+                extra=extra,
+            )
+        return updates
+
     def _query_and_sync_donau_statuses(self) -> None:
         changed = False
         errors = []
@@ -403,27 +638,8 @@ class HistoryScreen(Screen):
             if not dsub_job_id or str(meta.get("status", "")).lower() not in active_statuses:
                 continue
             try:
-                info = self.submitter.query_job_info(str(dsub_job_id))
-                state = info["state"]
-                status = self.submitter.local_status(state)
-                extra = {"donau_state": state}
-                for field, key in (
-                    ("start_time", "scheduler_start_time"),
-                    ("end_time", "scheduler_end_time"),
-                    ("wallclock_duration", "job_wallclock_duration"),
-                ):
-                    if field == "wallclock_duration" and status == "in_progress":
-                        continue
-                    if info.get(field) is not None:
-                        extra[key] = info[field]
-                if meta.get("status") != status or any(
-                    meta.get(key) != value for key, value in extra.items()
-                ):
-                    self.store.update_status(
-                        self.store.job_dir_for(str(meta["job_id"])),
-                        status,
-                        extra=extra,
-                    )
+                updates = self._sync_status_from_donau(meta)
+                if any(meta.get(key) != value for key, value in updates.items()):
                     changed = True
             except Exception as exc:
                 errors.append(f"{meta.get('job_id', '?')}: {exc}")
@@ -459,16 +675,25 @@ class HistoryScreen(Screen):
         if index is None or index >= len(self._metas):
             return
         meta = self._metas[index]
-        job_id = str(meta.get("job_id", ""))
-        update_inputs = job_id != self._selected_id
-        self._selected_id = job_id
-        self._set_selection_controls(meta, update_inputs=update_inputs)
+        self._selected_id = str(meta.get("job_id", ""))
+        self._set_detail_refresh_enabled(meta)
         self._render_detail(meta)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_refresh":
-            self.action_refresh()
-            self._sync_donau_statuses()
+        if event.button.id == "btn_status_filters":
+            value = self.query_one("#history_status", Select).value
+            quick_status = value if isinstance(value, str) else "all"
+            if self._combined_statuses is not None:
+                selected = self._combined_statuses
+            elif quick_status != "all":
+                selected = {quick_status}
+            else:
+                selected = {value for _, value in HISTORY_STATUSES}
+            self.app.push_screen(HistoryFilterScreen(selected), self._apply_status_filter)
+        elif event.button.id == "btn_delete":
+            self._confirm_delete_selected()
+        elif event.button.id == "btn_detail_refresh":
+            self._refresh_selected_status()
         elif event.button.id == "btn_previous":
             self.action_previous_page()
         elif event.button.id == "btn_next":
@@ -477,58 +702,156 @@ class HistoryScreen(Screen):
             self.app.pop_screen()
         elif event.button.id == "btn_clone":
             self._clone()
+        elif event.button.id == "btn_download":
+            self._download()
         elif event.button.id == "btn_rename":
-            self._rename_selected()
-        elif event.button.id == "btn_delete":
-            self._delete_selected()
+            self._rename()
 
-    def _rename_selected(self) -> None:
+    def _refresh_selected_status(self) -> None:
         if self._selected_id is None:
-            self.notify("Select a stored job first", severity="warning")
+            self.notify("Select a job first", severity="warning")
             return
-        new_name = self.query_one("#rename_name", Input).value.strip()
-        try:
-            self.store.rename_job(self._selected_id, new_name)
-        except Exception as exc:
-            self.notify(f"Rename failed: {exc}", severity="error")
-            return
-        self.notify("Job renamed")
+        self._set_detail_refreshing(True)
+        self._run_detail_refresh()
+
+    def _set_detail_refreshing(self, active: bool) -> None:
+        button = self.query_one("#btn_detail_refresh", Button)
+        button.label = "Refreshing…" if active else "Refresh"
+        button.disabled = active
+        if active:
+            self.query_one("#result", Static).update(
+                "[bold]Refreshing job status from Donau…[/bold]"
+            )
+
+    @work(thread=True, exclusive=True, name="detail-refresh")
+    def _run_detail_refresh(self) -> None:
+        error = None
+        meta = self._selected_meta()
+        if meta is None:
+            error = "Selected job is no longer listed"
+        else:
+            try:
+                self._sync_status_from_donau(meta)
+            except Exception as exc:
+                error = str(exc)
+        self.app.call_from_thread(self._finish_detail_refresh, error)
+
+    def _finish_detail_refresh(self, error: str | None) -> None:
+        self._set_detail_refreshing(False)
         self.action_refresh()
+        if error:
+            self.notify(f"Refresh failed: {error}", severity="error")
+        else:
+            self.notify("Job status refreshed")
 
-    def _delete_selected(self) -> None:
-        if self._selected_id is None:
-            self.notify("Select a stored job first", severity="warning")
+    def _selected_meta(self) -> dict | None:
+        return next(
+            (
+                meta
+                for meta in self._metas
+                if str(meta.get("job_id", "")) == self._selected_id
+            ),
+            None,
+        )
+
+    def _confirm_delete_selected(self) -> None:
+        meta = self._selected_meta()
+        if meta is None:
+            self.notify("Select a job", severity="warning")
             return
-        confirmation = self.query_one("#delete_confirm", Input).value.strip()
-        if confirmation != self._selected_id:
-            self.notify("Type the exact job ID to confirm deletion", severity="warning")
+        if self._category(str(meta.get("status", ""))) == "examples":
+            self.notify("Example jobs cannot be deleted", severity="warning")
             return
+        job_label = str(meta.get("name") or meta.get("job_id") or "this job")
+        self.app.push_screen(
+            DeleteJobConfirmScreen(job_label), self._on_delete_confirmed
+        )
+
+    def _on_delete_confirmed(self, confirmed: bool) -> None:
+        if not confirmed:
+            return
+        meta = self._selected_meta()
+        if meta is None:
+            self.action_refresh()
+            return
+        job_id = str(meta.get("job_id", ""))
         try:
-            self.store.delete_job(self._selected_id)
+            self.store.delete_job(job_id)
         except Exception as exc:
             self.notify(f"Delete failed: {exc}", severity="error")
             return
-        self.notify("Job deleted")
+        self._selected_id = None
         self.action_refresh()
+        self.notify(f"Deleted {meta.get('name') or job_id}")
 
     def _clone(self) -> None:
-        lv = self.query_one("#job_list", ListView)
-        idx = lv.index
-        if idx is None or idx >= len(self._metas):
+        from af3_tui.screens.compose import ComposeScreen
+
+        meta = self._selected_meta()
+        if meta is None:
             self.notify("Select a job", severity="warning")
             return
-        spec_data = self._metas[idx].get("spec")
+        spec_data = meta.get("spec")
         if not spec_data:
             self.notify("No spec stored on this job", severity="warning")
             return
+        compose = next(
+            (
+                screen
+                for screen in reversed(self.app.screen_stack)
+                if isinstance(screen, ComposeScreen)
+            ),
+            None,
+        )
+        if compose is None:
+            self.notify("Compose screen is not open", severity="warning")
+            return
         cloned = JobSpec.model_validate(spec_data)
-        self.job.name = cloned.name
-        self.job.entities = cloned.entities
-        self.job.model_seeds = list(cloned.model_seeds)
-        self.job.run_data_pipeline = cloned.run_data_pipeline
-        self.job.run_inference = cloned.run_inference
-        self.job.flag_overrides = dict(cloned.flag_overrides)
-        self.job.dsub = cloned.dsub
-        self.job.model_dir = cloned.model_dir
+        compose.load_spec(cloned)
         self.notify(f"Cloned {cloned.name} into Compose")
-        self.app.pop_screen()
+        while self.app.screen is not compose:
+            self.app.pop_screen()
+
+    def _download(self) -> None:
+        meta = self._selected_meta()
+        if meta is None:
+            self.notify("Select a job", severity="warning")
+            return
+        job_id = str(meta.get("job_id") or "")
+        try:
+            path = str(self.store.job_dir_for(job_id))
+        except Exception:
+            self.notify(
+                "Example jobs have no local directory to download",
+                severity="warning",
+            )
+            return
+        try:
+            self.app.copy_to_clipboard(path)
+        except Exception:
+            pass
+        self.notify(f"Job directory copied to clipboard: {path}")
+
+    def _rename(self) -> None:
+        meta = self._selected_meta()
+        if meta is None:
+            self.notify("Select a job", severity="warning")
+            return
+        if self._category(str(meta.get("status", ""))) == "examples":
+            self.notify("Example jobs cannot be renamed", severity="warning")
+            return
+        job_id = str(meta.get("job_id") or "")
+        current = str(meta.get("name") or job_id)
+
+        def apply(new_name) -> None:
+            if not new_name:
+                return
+            try:
+                self.store.rename_job(job_id, str(new_name))
+            except Exception as exc:
+                self.notify(f"Rename failed: {exc}", severity="error")
+                return
+            self.action_refresh()
+            self.notify(f"Renamed to {new_name}")
+
+        self.app.push_screen(RenameJobScreen(current), apply)

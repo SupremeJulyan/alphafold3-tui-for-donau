@@ -7,9 +7,7 @@ and submits inference jobs to Donau via `dsub`, using the same shape as
 ## Install
 
 ```bash
-cd /home/share/zhuyuan/projects/alphafold3-tui-for-donau
-pip3 install -e .
-# or: pip3 install -e ".[dev]"
+./install.sh
 ```
 
 ## Run

@@ -99,9 +99,14 @@ class JobStore:
 
     def write_meta(self, job_dir: Path, meta: Dict[str, Any]) -> None:
         path = job_dir / "meta.json"
-        with path.open("w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
-            f.write("\n")
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with temporary.open("x", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+                f.write("\n")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def read_meta(self, job_dir: Path) -> Dict[str, Any]:
         path = job_dir / "meta.json"
@@ -136,6 +141,34 @@ class JobStore:
             if child.is_dir() and (child / "meta.json").is_file():
                 jobs.append(self.read_meta(child))
         return jobs
+
+    def submitted_today(self) -> int:
+        """Confirmed jobs created today; drafts and prepared jobs do not count."""
+        today = datetime.now().date()
+        used = 0
+        for meta in self.list_jobs():
+            if meta.get("status") in (None, "saved_draft", "prepared"):
+                continue
+            created = str(meta.get("created_at") or "")
+            try:
+                moment = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=timezone.utc
+                )
+            except ValueError:
+                continue
+            if moment.astimezone().date() == today:
+                used += 1
+        return used
+
+    def remaining_jobs(self, daily_limit: Optional[int] = None) -> Optional[int]:
+        """Remaining daily job quota; ``None`` means unlimited (no cap)."""
+        if daily_limit is None:
+            quota = load_defaults().get("quota") or {}
+            configured = quota.get("daily_jobs")
+            if configured is None:
+                return None
+            daily_limit = int(configured)
+        return max(0, int(daily_limit) - self.submitted_today())
 
     def rename_job(self, job_id: str, name: str) -> Dict[str, Any]:
         """Rename one stored job and keep its reusable spec in sync."""

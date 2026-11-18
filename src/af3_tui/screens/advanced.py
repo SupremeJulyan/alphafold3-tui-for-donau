@@ -126,11 +126,11 @@ class AdvancedScreen(Screen):
                 yield Label("Path to alphafold3 or AlphaFold Server JSON")
                 yield PathAutocompleteInput(id="import_path", placeholder="/path/to/job.json")
                 with Horizontal(classes="row"):
-                    yield Button("Confirm", id="btn_import_confirm", variant="primary")
+                    yield Button("Confirm", id="btn_import_confirm")
                     yield Button("Cancel", id="btn_import_cancel")
 
             with Horizontal(classes="row"):
-                yield Button("Save & back", id="btn_save", variant="success")
+                yield Button("Save & back", id="btn_save")
                 yield Button("Cancel", id="btn_cancel")
         yield Footer()
 

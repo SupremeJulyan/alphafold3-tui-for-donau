@@ -9,15 +9,26 @@ from types import SimpleNamespace
 import pytest
 
 from af3_tui.backend.config import load_defaults, reload_config, save_jobs_root
+from af3_tui.backend.ccd import ccd_name, ccd_version
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import (
+    MAX_BULK_JOBS,
     build_af3_dict,
     import_any_json,
     import_server_job,
+    load_jobs_json,
     parse_fasta,
 )
-from af3_tui.backend.models import EntitySpec, EntityType, JobSpec, chain_ids
+from af3_tui.backend.models import (
+    COPIES_LIMITS,
+    EntitySpec,
+    EntityType,
+    JobSpec,
+    chain_ids,
+    copies_error,
+    sequence_error,
+)
 from af3_tui.backend.script import build_cli_args, render_job_run_sh
 from af3_tui.backend.store import JobStore
 from af3_tui.state import new_job_spec
@@ -479,3 +490,95 @@ def test_import_af3_file(tmp_path: Path):
     )
     job = import_any_json(p)
     assert job.entities[1].smiles == "CCO"
+
+
+def test_copies_limits_match_server_frontend():
+    assert COPIES_LIMITS[EntityType.PROTEIN] == 1000
+    assert COPIES_LIMITS[EntityType.DNA] == 1000
+    assert COPIES_LIMITS[EntityType.RNA] == 1000
+    assert COPIES_LIMITS[EntityType.CCD_CODE] == 1000
+    assert COPIES_LIMITS[EntityType.LIGAND] == 50
+    assert COPIES_LIMITS[EntityType.ION] == 50
+
+    assert copies_error(1, EntityType.PROTEIN) is None
+    assert copies_error(1000, EntityType.PROTEIN) is None
+    assert copies_error(1001, EntityType.PROTEIN) == "Exceeds 1000"
+    assert copies_error(50, EntityType.LIGAND) is None
+    assert copies_error(51, EntityType.LIGAND) == "Exceeds 50"
+    assert copies_error(51, EntityType.ION) == "Exceeds 50"
+    assert copies_error(0, EntityType.PROTEIN) == "Below 1"
+
+
+def test_sequence_error_matches_server_wording():
+    assert sequence_error(EntityType.PROTEIN, "ACDE") is None
+    assert "B, J, O, U, X, Z" in sequence_error(EntityType.PROTEIN, "ACDB")
+    assert sequence_error(EntityType.PROTEIN, "ACD") == "Entry under 4 amino acids"
+    assert sequence_error(EntityType.DNA, "ACGT") is None
+    assert "A, C, G, T" in sequence_error(EntityType.DNA, "ACGU")
+    assert sequence_error(EntityType.RNA, "ACGU") is None
+    assert "A, C, G, U" in sequence_error(EntityType.RNA, "ACGT")
+    assert sequence_error(EntityType.LIGAND, "") is None
+
+
+def test_ccd_name_lookup_and_version():
+    assert ccd_version() == "2026_07_28"
+    assert ccd_name("ATP") == "ADENOSINE-5'-TRIPHOSPHATE"
+    assert ccd_name("atp") == "ADENOSINE-5'-TRIPHOSPHATE"
+    assert ccd_name("ZZZ") is None
+
+
+def test_load_jobs_json_validates_each_job(tmp_path: Path):
+    path = tmp_path / "bulk.json"
+    path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "sequences": [{"protein": {"id": "A", "sequence": "ACDE"}}],
+                    },
+                    {
+                        "name": "short",
+                        "sequences": [{"protein": {"id": "A", "sequence": "ACD"}}],
+                    },
+                    {
+                        "name": "ligand",
+                        "sequences": [
+                            {"ligand": {"id": "B", "ccdCodes": ["ATP"]}}
+                        ],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    entries = load_jobs_json(path)
+    assert len(entries) == 3
+    assert entries[0].ok and entries[0].job.name == "imported_job_1"
+    assert not entries[1].ok
+    assert entries[1].error == "Entry under 4 amino acids"
+    assert entries[2].ok and entries[2].job.name == "ligand"
+
+
+def test_load_jobs_json_rejects_more_than_100_jobs(tmp_path: Path):
+    path = tmp_path / "too-many.json"
+    item = {"sequences": [{"protein": {"id": "A", "sequence": "ACDE"}}]}
+    path.write_text(
+        json.dumps({"jobs": [item] * (MAX_BULK_JOBS + 1)}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="maximum 100"):
+        load_jobs_json(path)
+
+
+def test_remaining_jobs_ignores_drafts_and_counts_submitted(tmp_path: Path):
+    store = JobStore(root=tmp_path)
+    draft = store.save_draft(
+        JobSpec(name="draft", entities=[], model_seeds=[1])
+    )
+    assert store.submitted_today() == 0
+    assert store.remaining_jobs() is None
+    assert store.remaining_jobs(daily_limit=30) == 30
+
+    store.update_status(draft, "submitted", dsub_job_id="54321")
+    assert store.submitted_today() == 1
+    assert store.remaining_jobs() is None
+    assert store.remaining_jobs(daily_limit=30) == 29
