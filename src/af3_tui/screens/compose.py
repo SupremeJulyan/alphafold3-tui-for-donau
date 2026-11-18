@@ -137,9 +137,7 @@ class ComposeScreen(Screen):
     #ccd_version { height: auto; color: $text-muted; }
     #ccd_status { height: auto; }
     #import_form Horizontal { height: auto; }
-    #import_help, #import_status { height: auto; }
-    #import_help_detail { display: none; height: auto; color: $text-muted; }
-    #import_status { color: $text-muted; width: 1fr; }
+    #import_status { height: auto; color: $text-muted; width: 1fr; }
     #import_results { height: auto; color: $text-muted; }
 
     .row { height: auto; margin-bottom: 1; }
@@ -180,19 +178,7 @@ class ComposeScreen(Screen):
                     )
                     yield Button("Confirm", id="btn_import_confirm")
                     yield Button("Cancel", id="btn_import_cancel")
-                yield Static(
-                    "You can create up to 100 jobs. All uploaded jobs are saved as drafts in history.",
-                    id="import_help",
-                )
-                yield Button("Learn more", id="btn_import_help")
-                yield Static(
-                    "Enter the path to a JSON file containing one job or a list of jobs. "
-                    "Jobs that pass validation appear under Saved draft in History.",
-                    id="import_help_detail",
-                )
-                with Horizontal():
-                    yield Static("No jobs to process", id="import_status")
-                    yield Button("No jobs to submit", id="btn_import_save", disabled=True)
+                yield Static("", id="import_status")
                 yield Static("", id="import_results")
             yield Static("Entities")
             yield Static("No entities yet. Add one below to get started.", id="empty_entities")
@@ -650,9 +636,7 @@ class ComposeScreen(Screen):
 
     def _open_import_form(self) -> None:
         self._import_jobs = []
-        self.query_one("#import_help_detail", Static).display = False
-        self.query_one("#btn_import_help", Button).label = "Learn more"
-        self._set_import_status("No jobs to process", 0)
+        self._set_import_status("", 0)
         results = self.query_one("#import_results", Static)
         results.update("")
         results.display = False
@@ -662,7 +646,7 @@ class ComposeScreen(Screen):
     def _close_import_form(self) -> None:
         self._import_jobs = []
         self.query_one("#import_path", Input).value = ""
-        self._set_import_status("No jobs to process", 0)
+        self._set_import_status("", 0)
         results = self.query_one("#import_results", Static)
         results.update("")
         results.display = False
@@ -670,11 +654,9 @@ class ComposeScreen(Screen):
         self.query_one("#btn_import", Button).focus()
 
     def _set_import_status(self, message: str, count: int) -> None:
-        self.query_one("#import_status", Static).update(message)
-        button = self.query_one("#btn_import_save", Button)
-        noun = "job" if count == 1 else "jobs"
-        button.label = f"Submit {count} {noun}" if count else "No jobs to submit"
-        button.disabled = count == 0
+        status = self.query_one("#import_status", Static)
+        status.update(message)
+        status.display = bool(message)
 
     def _parse_import(self) -> bool:
         results = self.query_one("#import_results", Static)
@@ -903,10 +885,6 @@ class ComposeScreen(Screen):
             event.button.label = "Show less" if help_text.display else "Learn more"
         elif bid == "btn_import":
             self._open_import_form()
-        elif bid == "btn_import_help":
-            help_text = self.query_one("#import_help_detail", Static)
-            help_text.display = not help_text.display
-            event.button.label = "Show less" if help_text.display else "Learn more"
         elif bid == "btn_import_confirm":
             if self._parse_import():
                 count = len(self._import_jobs)
@@ -915,8 +893,6 @@ class ComposeScreen(Screen):
 
                 self.app.push_screen(HistoryScreen(self.job))
                 self.notify(f"Saved {count} imported job(s) as drafts")
-        elif bid == "btn_import_save":
-            self._confirm_import_submission()
         elif bid == "btn_import_cancel":
             self._close_import_form()
         elif bid == "btn_save_draft":
