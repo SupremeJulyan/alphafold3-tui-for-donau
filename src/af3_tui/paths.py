@@ -13,7 +13,7 @@ def project_root() -> Path:
         return Path(env).resolve()
     here = Path(__file__).resolve().parent
     for candidate in [here, *here.parents]:
-        if (candidate / "config" / "defaults.yaml").is_file():
+        if (candidate / "config" / "app.yaml").is_file():
             return candidate
     # editable install: src/af3_tui -> repo root
     return here.parents[1]
@@ -22,7 +22,7 @@ def project_root() -> Path:
 def config_dir() -> Path:
     """Return per-user configuration, falling back to bundled defaults in dev."""
     user_config = Path.home() / ".af3_tui" / "config"
-    if user_config.is_dir():
+    if (user_config / "app.yaml").is_file():
         return user_config
     return project_root() / "config"
 

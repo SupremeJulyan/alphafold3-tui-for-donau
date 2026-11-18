@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,20 +131,22 @@ class JobStore:
         self.write_meta(job_dir, meta)
         return meta
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
+    def list_jobs(self, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
         jobs: List[Dict[str, Any]] = []
         if not self.root.is_dir():
             return jobs
         for child in sorted(self.root.iterdir(), reverse=True):
             if child.is_dir() and (child / "meta.json").is_file():
-                jobs.append(self.read_meta(child))
+                meta = self.read_meta(child)
+                if include_hidden or not meta.get("hidden_from_history"):
+                    jobs.append(meta)
         return jobs
 
     def submitted_today(self) -> int:
         """Confirmed jobs created today; drafts and prepared jobs do not count."""
         today = datetime.now().date()
         used = 0
-        for meta in self.list_jobs():
+        for meta in self.list_jobs(include_hidden=True):
             if meta.get("status") in (None, "saved_draft", "prepared"):
                 continue
             created = str(meta.get("created_at") or "")
@@ -183,9 +184,11 @@ class JobStore:
         return meta
 
     def delete_job(self, job_id: str) -> None:
-        """Permanently remove one confirmed job directory from local history."""
+        """Remove a job from history while keeping its files on disk."""
         job_dir = self._stored_job_dir(job_id)
-        shutil.rmtree(job_dir)
+        meta = self.read_meta(job_dir)
+        meta["hidden_from_history"] = True
+        self.write_meta(job_dir, meta)
 
     def _stored_job_dir(self, job_id: str) -> Path:
         if not job_id or Path(job_id).name != job_id or job_id in {".", ".."}:

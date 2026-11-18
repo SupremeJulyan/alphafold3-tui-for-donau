@@ -20,26 +20,24 @@ def load_yaml(path: Path) -> Dict[str, Any]:
 
 
 def user_settings_path() -> Path:
-    return Path.home() / ".af3_tui" / "settings.yaml"
+    return Path.home() / ".af3_tui" / "config" / "settings.yaml"
 
 
 @lru_cache(maxsize=1)
 def load_defaults() -> Dict[str, Any]:
-    defaults = load_yaml(config_dir() / "defaults.yaml")
+    defaults = load_yaml(config_dir() / "app.yaml")
     defaults.pop("jobs_root", None)
-    settings_path = user_settings_path()
-    if settings_path.is_file():
+    for settings_path in dict.fromkeys((config_dir() / "settings.yaml", user_settings_path())):
+        if not settings_path.is_file():
+            continue
         settings = load_yaml(settings_path)
         for key in ("model_dir", "run_data_pipeline", "run_inference", "language"):
             if key in settings:
                 defaults[key] = settings[key]
-        for section in ("dsub", "flags"):
+        for section in ("dsub",):
             values = settings.get(section)
             if isinstance(values, dict):
                 values = dict(values)
-                if section == "flags" and "template_mmcif_dir" in values:
-                    values.setdefault("pdb_database_path", values["template_mmcif_dir"])
-                    values.pop("template_mmcif_dir", None)
                 defaults[section] = {**(defaults.get(section) or {}), **values}
     return defaults
 
@@ -48,7 +46,10 @@ def save_user_settings(updates: Dict[str, Any]) -> None:
     settings_path = user_settings_path()
     settings = load_yaml(settings_path) if settings_path.is_file() else {}
     settings.pop("jobs_root", None)
+    settings.pop("flags", None)
     for key, value in updates.items():
+        if key == "flags":
+            continue
         if key == "model_dir" and not value:
             settings.pop(key, None)
         elif key == "dsub" and isinstance(value, dict):

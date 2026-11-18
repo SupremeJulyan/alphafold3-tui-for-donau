@@ -15,4 +15,5 @@ jobs/*/
 .offline-wheelhouse/
 .submit_case_tmp.py
 docs/
-example
+example/
+resources/

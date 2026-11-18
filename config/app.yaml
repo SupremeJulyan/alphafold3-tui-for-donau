@@ -1,5 +1,4 @@
-# Default paths and Donau (dsub) resources. Override in Advanced or env.
-model_dir: /home/share/zhuyuan/c2_tests/AF3_test/dist
+# General runtime defaults; site-specific values are in settings.yaml.
 af3_exec: ""  # empty => ${model_dir}/run_alphafold
 
 module:
@@ -7,18 +6,9 @@ module:
   load: AlphaFold3/1.0
 
 dsub:
-  name: af3
-  queue: q_app_cache
-  nprocs: 576
-  nnodes: 1
   stdout: af3_out_%J.log
   stderr: af3_err_%J.log
   binary: /opt/batch/cli/bin/dsub
-
-# Core run_alphafold flag defaults (merged with run_alphafold_flags.yaml)
-flags:
-  cpu_device: localhost:0
-  run_inference: true
 
 json:
   dialect: alphafold3

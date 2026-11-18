@@ -18,12 +18,12 @@ af3-tui
 python3 -m af3_tui
 ```
 
-Config lives in `config/defaults.yaml` and `config/run_alphafold_flags.yaml`.
+App defaults and site settings live in `config/app.yaml` and `config/settings.yaml`; run_alphafold flag definitions live in `config/run_alphafold_flags.yaml`.
 New `run_alphafold` CLI flags: add a row to the flags YAML (no code change).
 
 ## Layout
 
 - `src/af3_tui/` — Textual app + backend
-- `config/` — defaults and flag registry
+- `config/` — app defaults, site settings, flag registry, and data tables
 - `templates/job_run.sh.j2` — dsub script template
 - `jobs/` — submitted job working directories

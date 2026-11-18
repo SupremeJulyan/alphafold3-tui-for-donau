@@ -125,7 +125,7 @@ class DeleteJobConfirmScreen(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="delete_job_confirm"):
             yield Label(
-                tr("Remove {job_label} permanently?", job_label=self.job_label),
+                tr("Remove {job_label} from history? Files will be kept.", job_label=self.job_label),
                 id="delete_job_confirm_message",
             )
             with Horizontal(id="delete_job_confirm_actions"):
@@ -886,36 +886,15 @@ class HistoryScreen(Screen):
             return
         job_id = str(meta.get("job_id", ""))
         job_label = str(meta.get("name") or job_id)
-        button = self.query_one("#btn_delete", Button)
-        button.disabled = True
-        button.label = "Deleting…"
-        self._delete_job(job_id, job_label)
-
-    @work(thread=True, exclusive=True, name="history-delete-job")
-    def _delete_job(self, job_id: str, job_label: str) -> None:
         try:
             self.store.delete_job(job_id)
         except Exception as exc:
-            error = str(exc)
-        else:
-            error = ""
-        self.app.call_from_thread(
-            self._delete_job_finished, job_id, job_label, error
-        )
-
-    def _delete_job_finished(
-        self, job_id: str, job_label: str, error: str
-    ) -> None:
-        button = self.query_one("#btn_delete", Button)
-        button.label = "Delete"
-        button.disabled = False
-        if not error and self._selected_id == job_id:
+            self.notify(tr("Remove failed: {error}", error=exc), severity="error")
+            return
+        if self._selected_id == job_id:
             self._selected_id = None
         self.action_refresh()
-        if error:
-            self.notify(f"Delete failed: {error}", severity="error")
-        else:
-            self.notify(f"Deleted {job_label}")
+        self.notify(tr("Removed {job_label} from history. Files were kept.", job_label=job_label))
 
     def _clone(self) -> None:
         from af3_tui.screens.compose import ComposeScreen

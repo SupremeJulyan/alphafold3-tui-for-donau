@@ -18,6 +18,7 @@ from textual.widgets import (
     Label,
     Static,
     Select,
+    TextArea,
 )
 
 from af3_tui.backend.config import load_defaults, save_user_settings
@@ -40,6 +41,7 @@ class AdvancedScreen(Screen):
     .setting-field { height: auto; margin-bottom: 1; }
     #flag_help { color: $text-muted; }
     #language { width: 1fr; }
+    #flag__db_dir { height: 4; }
     #adv_body { padding: 1 3; }
     .section { border-left: solid $primary; padding-left: 1; }
     """
@@ -132,10 +134,23 @@ class AdvancedScreen(Screen):
                             id=wid,
                         )
                     else:
-                        val = "" if cur is None else (
-                            ",".join(str(x) for x in cur) if isinstance(cur, list) else str(cur)
-                        )
-                        yield Input(value=val, id=wid, placeholder=tr("leave empty to omit"))
+                        if isinstance(cur, list):
+                            separator = "\n" if fd.name == "db_dir" else ","
+                            val = separator.join(str(x) for x in cur)
+                        else:
+                            val = "" if cur is None else str(cur)
+                        if fd.name == "db_dir" and fd.type == "list":
+                            yield TextArea(
+                                text=val,
+                                id=wid,
+                                placeholder=tr("One path per line"),
+                            )
+                        else:
+                            yield Input(
+                                value=val,
+                                id=wid,
+                                placeholder=tr("leave empty to omit"),
+                            )
 
             with Horizontal(classes="row"):
                 yield Button(tr("Save changes"), id="btn_save")
@@ -165,7 +180,6 @@ class AdvancedScreen(Screen):
                         "nprocs": self.job.dsub.nprocs,
                         "nnodes": self.job.dsub.nnodes,
                     },
-                    "flags": dict(self.job.flag_overrides),
                 }
             )
         except OSError as exc:
@@ -208,7 +222,7 @@ class AdvancedScreen(Screen):
             if fd.type == "bool":
                 overrides[fd.name] = widget.value  # type: ignore[attr-defined]
             else:
-                raw = widget.value.strip()  # type: ignore[attr-defined]
+                raw = (widget.text if isinstance(widget, TextArea) else widget.value).strip()
                 if raw == "":
                     overrides.pop(fd.name, None)
                 elif fd.type == "int":
@@ -216,7 +230,8 @@ class AdvancedScreen(Screen):
                 elif fd.type == "float":
                     overrides[fd.name] = float(raw)
                 elif fd.type == "list":
-                    overrides[fd.name] = [x.strip() for x in raw.split(",") if x.strip()]
+                    items = raw.replace(",", "\n").splitlines() if fd.name == "db_dir" else raw.split(",")
+                    overrides[fd.name] = [item.strip() for item in items if item.strip()]
                 else:
                     overrides[fd.name] = raw
         overrides.pop("run_inference", None)

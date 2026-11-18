@@ -1,0 +1,7 @@
+dsub:
+  name: af3
+  nnodes: 1
+  nprocs: 576
+  queue: q_app_cache
+language: zh
+model_dir: /home/share/zhuyuan/c2_tests/AF3_test/dist

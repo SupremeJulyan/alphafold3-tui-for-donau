@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
-from af3_tui.backend.config import load_defaults, load_flag_defs
+from af3_tui.backend.config import load_flag_defs
 
 
 @dataclass
@@ -61,13 +61,11 @@ class FlagRegistry:
         run_inference: bool,
         overrides: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Merge defaults.yaml flags + job overrides into concrete values."""
-        defaults = load_defaults().get("flags", {}) or {}
+        """Merge registry defaults + job overrides into concrete values."""
         values: Dict[str, Any] = {}
         for name, fd in self.defs.items():
             if fd.default is not None:
                 values[name] = fd.default
-        values.update({k: v for k, v in defaults.items() if v is not None})
         values["json_path"] = json_path
         values["output_dir"] = output_dir
         values["model_dir"] = model_dir
