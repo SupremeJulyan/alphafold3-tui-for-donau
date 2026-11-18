@@ -58,6 +58,13 @@ flags:
     ui_visible: true
     help: Run structure inference
 
+  - name: pdb_database_path
+    type: str
+    default: null
+    group: pipeline
+    ui_visible: true
+    help: PDB database directory containing template mmCIF files
+
   - name: db_dir
     type: list
     default: null

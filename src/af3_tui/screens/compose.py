@@ -491,18 +491,10 @@ class ComposeScreen(Screen):
 
     def _update_more_options(self) -> None:
         entity_type = self._editor_entity_type()
-        selected = (
-            self.job.entities[self._selected]
-            if self._selected is not None and self._selected < len(self.job.entities)
-            else None
-        )
-        selected_matches = selected is not None and selected.entity_type == entity_type
+        # More always belongs to the entity currently shown in the editor. While
+        # adding a new entity, _selected may still point at the previous row.
         editor_entries = parse_fasta(self.query_one("#ent_sequence", TextArea).text)
-        editor_sequence = editor_entries[0][1] if editor_entries else ""
-        if self._adding_new_entity and selected_matches:
-            sequence = selected.sequence
-        else:
-            sequence = editor_sequence
+        sequence = editor_entries[0][1] if editor_entries else ""
         if entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA):
             sequence_valid = bool(sequence) and sequence_error(entity_type, sequence) is None
         else:
@@ -961,8 +953,10 @@ class ComposeScreen(Screen):
         name = f"entity-editor-{key}"
         if self.app.is_screen_installed(name):
             screen = self.app.get_screen(name)
+            # Rebind before making the cached modal visible, so fields from the
+            # previously selected entity are never shown or saved for this one.
+            screen.load_entity(entity, **extra)
             self.app.push_screen(name)
-            self.app.call_after_refresh(partial(screen.load_entity, entity, **extra))
         else:
             self.app.install_screen(screen_cls(entity), name)
             screen = self.app.get_screen(name)

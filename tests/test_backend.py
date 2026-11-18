@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from af3_tui.backend.config import load_defaults, reload_config, save_jobs_root
+from af3_tui.backend.config import load_defaults, reload_config, save_user_settings
 from af3_tui.backend.ccd import ccd_name, ccd_version
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.flags import FlagRegistry
@@ -404,29 +404,34 @@ def test_dsub_status_query_rejects_bad_job_id(tmp_path: Path):
         submitter.query_status("123; rm -rf /")
 
 
-def test_jobs_root_preference_is_persisted(tmp_path: Path, monkeypatch):
+def test_advanced_settings_are_persisted(tmp_path: Path, monkeypatch):
     settings_path = tmp_path / "settings.yaml"
     monkeypatch.setattr(
         "af3_tui.backend.config.user_settings_path", lambda: settings_path
     )
 
     try:
-        save_jobs_root(str(tmp_path / "custom_jobs"))
-        assert load_defaults()["jobs_root"] == str(tmp_path / "custom_jobs")
+        save_user_settings(
+            {
+                "model_dir": str(tmp_path / "models"),
+                "run_inference": False,
+                "flags": {"pdb_database_path": str(tmp_path / "pdb")},
+            }
+        )
+        defaults = load_defaults()
+        assert defaults["model_dir"] == str(tmp_path / "models")
+        assert defaults["run_inference"] is False
+        assert defaults["flags"]["pdb_database_path"] == str(tmp_path / "pdb")
+        assert "jobs_root" not in defaults
     finally:
         reload_config()
 
 
 def test_job_store_defaults_to_user_home(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(
-        "af3_tui.backend.store.load_defaults",
-        lambda: {"jobs_root": "~/.af3_jobs"},
-    )
-
     store = JobStore()
 
-    assert store.root == tmp_path / ".af3_jobs"
+    assert store.root == tmp_path / ".af3_tui" / "jobs"
 
 
 def test_submitter_uses_job_specific_jobs_root(tmp_path: Path, monkeypatch):

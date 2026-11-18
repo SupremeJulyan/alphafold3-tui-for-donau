@@ -28,8 +28,7 @@ def _slug(name: str) -> str:
 
 class JobStore:
     def __init__(self, root: Optional[Path] = None) -> None:
-        defaults = load_defaults()
-        configured_root = root or defaults.get("jobs_root") or default_jobs_root()
+        configured_root = root or default_jobs_root()
         self.root = Path(configured_root).expanduser()
         if not self.root.is_absolute():
             self.root = project_root() / self.root

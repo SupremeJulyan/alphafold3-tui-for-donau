@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
+import re
 from threading import Lock
 
 from textual import work
@@ -154,11 +156,12 @@ class HistoryScreen(Screen):
     #job_list { width: 1fr; border: solid $primary; }
     #job_detail { width: 1fr; border: solid $accent; padding: 1; }
     #status_panel { height: 15%; min-height: 5; }
-    #result { width: 1fr; height: 1fr; min-height: 5; border: round $primary; padding: 0 1; }
+    #result { width: 1fr; height: 1fr; min-height: 3; border: round $primary; padding: 0 1; }
     #result.success { border: round $success; }
     #result.failed { border: round $error; }
     #result.running { border: round $warning; }
-    #btn_detail_refresh { width: 12; height: 1fr; margin-left: 1; }
+    #status_actions { width: 12; height: 1fr; margin-left: 1; }
+    #status_actions Button { width: 100%; height: 1fr; }
     #detail_scroll { height: 25%; border: solid $panel; }
     #detail { height: auto; }
     #information_scroll { height: 60%; border: solid $panel; }
@@ -222,7 +225,9 @@ class HistoryScreen(Screen):
             with Vertical(id="job_detail"):
                 with Horizontal(id="status_panel"):
                     yield Static("Select a job to see results.", id="result")
-                    yield Button("Refresh", id="btn_detail_refresh", disabled=True)
+                    with Vertical(id="status_actions"):
+                        yield Button("Refresh", id="btn_detail_refresh", disabled=True)
+                        yield Button("Stop", id="btn_stop_job", disabled=True)
                 with VerticalScroll(id="detail_scroll"):
                     yield Static("Select a job", id="detail")
                 with VerticalScroll(id="information_scroll"):
@@ -444,12 +449,16 @@ class HistoryScreen(Screen):
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
         self.query_one("#btn_detail_refresh", Button).disabled = category == "examples"
+        self.query_one("#btn_stop_job", Button).disabled = not (
+            category == "in_progress" and bool(meta.get("dsub_job_id"))
+        )
         self.query_one("#btn_export", Button).disabled = category != "completed"
 
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
         self._detail_text = message
         self.query_one("#btn_detail_refresh", Button).disabled = True
+        self.query_one("#btn_stop_job", Button).disabled = True
         self.query_one("#btn_export", Button).disabled = True
         self.query_one("#detail", Static).update(message)
         result = self.query_one("#result", Static)
@@ -507,9 +516,24 @@ class HistoryScreen(Screen):
             self._detail_text = text
             self.query_one("#detail", Static).update(text)
         self._render_result(meta, category)
-        self.query_one("#information", Static).update(
-            self._information_table(meta)
-        )
+        information = self.query_one("#information", Static)
+        if category != "completed":
+            information.update("")
+            return
+        data_path = self._output_data_path(meta)
+        if data_path is None:
+            information.update("Completed job output data was not found.")
+            return
+        try:
+            with data_path.open("r", encoding="utf-8") as stream:
+                output_data = json.load(stream)
+        except (OSError, ValueError) as exc:
+            information.update(f"Could not read job output information: {exc}")
+            return
+        if not isinstance(output_data, dict):
+            information.update("Job output data has an unexpected format.")
+            return
+        information.update(self._information_table(output_data, data_path.parent))
 
     def _log_text(self, meta: dict, category: str) -> str:
         if category == "examples":
@@ -547,11 +571,34 @@ class HistoryScreen(Screen):
             lines.append(f"{offset + 1:>4} {grouped}")
         return "\n".join(lines) or "—"
 
+    def _output_data_path(self, meta: dict) -> Path | None:
+        job_id = str(meta.get("job_id", ""))
+        if not job_id:
+            return None
+        job_dir = self.store.job_dir_for(job_id).resolve()
+        root = self.store.root.resolve()
+        if job_dir.parent != root:
+            return None
+        raw_output = (meta.get("paths") or {}).get("output") or job_dir / "output"
+        output_root = Path(raw_output)
+        if not output_root.is_absolute():
+            output_root = job_dir / output_root
+        output_root = output_root.resolve()
+        if not output_root.is_relative_to(job_dir) or not output_root.is_dir():
+            return None
+        data_paths = sorted(output_root.rglob("*_data.json"))
+        return data_paths[-1] if data_paths else None
+
     @classmethod
-    def _information_table(cls, meta: dict) -> Table:
-        spec = meta.get("spec") or {}
-        seeds = spec.get("model_seeds") or []
-        seed_text = ", ".join(str(seed) for seed in seeds) if seeds else "Auto"
+    def _information_table(cls, output_data: dict, output_dir: Path | None = None) -> Table:
+        seeds = output_data.get("modelSeeds") or output_data.get("model_seeds") or []
+        if not seeds and output_dir is not None:
+            seeds = sorted({
+                match.group(1)
+                for path in output_dir.glob("seed-*_sample-*")
+                if (match := re.match(r"seed-(\d+)_sample-", path.name))
+            })
+        seed_text = ", ".join(str(seed) for seed in seeds) if seeds else "Unknown"
         table = Table(
             title="Information",
             caption=f"Seed: {seed_text}",
@@ -561,23 +608,30 @@ class HistoryScreen(Screen):
         table.add_column("Type", no_wrap=True)
         table.add_column("Copies", justify="right", no_wrap=True)
         table.add_column("Sequence")
-        entities = spec.get("entities") or []
-        for entity in entities:
-            entity_type = str(entity.get("entity_type") or "Unknown")
-            type_label = "CCD Code" if entity_type == "ccd_code" else entity_type.title()
-            sequence = str(
-                entity.get("sequence")
-                or entity.get("ccd_code")
-                or entity.get("smiles")
-                or ""
-            )
+        entries = output_data.get("sequences") or []
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry:
+                continue
+            entity_type, entity = next(iter(entry.items()))
+            if not isinstance(entity, dict):
+                continue
+            normalized_type = entity_type.lower()
+            type_labels = {"proteinchain": "Protein", "ccd_code": "CCD Code"}
+            type_label = type_labels.get(normalized_type, entity_type.title())
+            ids = entity.get("id") or entity.get("ids") or []
+            copies = len(ids) if isinstance(ids, (list, tuple)) else 1
+            sequence = entity.get("sequence")
+            if sequence is None:
+                sequence = entity.get("ccdCodes") or entity.get("ccd_code") or entity.get("ion") or entity.get("smiles") or ""
+            if isinstance(sequence, list):
+                sequence = ", ".join(str(value) for value in sequence)
             table.add_row(
                 type_label,
-                str(entity.get("copies", 1)),
-                cls._format_sequence(sequence),
+                str(copies or entity.get("count", 1)),
+                cls._format_sequence(str(sequence)),
             )
-        if not entities:
-            table.add_row("—", "—", "No saved job specification")
+        if not entries:
+            table.add_row("—", "—", "No sequence information in job output")
         return table
 
     def _render_result(self, meta: dict, category: str) -> None:
@@ -629,7 +683,7 @@ class HistoryScreen(Screen):
             (item for item in self._metas if str(item.get("job_id", "")) == self._selected_id),
             None,
         )
-        if meta is not None and self._category(str(meta.get("status", ""))) == "in_progress":
+        if meta is not None and self._category(str(meta.get("status", ""))) in {"in_progress", "completed"}:
             self._render_detail(meta)
 
     def _update_elapsed_rows(self) -> None:
@@ -746,6 +800,8 @@ class HistoryScreen(Screen):
             self._confirm_delete_selected()
         elif event.button.id == "btn_detail_refresh":
             self._refresh_selected_status()
+        elif event.button.id == "btn_stop_job":
+            self._stop_selected_job()
         elif event.button.id == "btn_previous":
             self.action_previous_page()
         elif event.button.id == "btn_next":
@@ -758,6 +814,48 @@ class HistoryScreen(Screen):
             self._export()
         elif event.button.id == "btn_rename":
             self._rename()
+
+    def _stop_selected_job(self) -> None:
+        meta = self._selected_meta()
+        if meta is None:
+            self.notify("Select a job first", severity="warning")
+            return
+        if self._category(str(meta.get("status", ""))) != "in_progress":
+            self.notify("Only active jobs can be stopped", severity="warning")
+            return
+        dsub_job_id = str(meta.get("dsub_job_id") or "")
+        if not dsub_job_id:
+            self.notify("This job has no Donau job ID", severity="warning")
+            return
+        button = self.query_one("#btn_stop_job", Button)
+        button.disabled = True
+        button.label = "Stopping…"
+        self._run_stop_job(dsub_job_id, str(meta.get("job_id", "")))
+
+    @work(thread=True, exclusive=True, name="history-stop-job")
+    def _run_stop_job(self, dsub_job_id: str, local_job_id: str) -> None:
+        try:
+            message = self.submitter.stop_job(dsub_job_id)
+        except Exception as exc:
+            error = str(exc)
+            message = ""
+        else:
+            error = ""
+        self.app.call_from_thread(
+            self._stop_job_finished, local_job_id, error, message
+        )
+
+    def _stop_job_finished(self, local_job_id: str, error: str, message: str) -> None:
+        button = self.query_one("#btn_stop_job", Button)
+        button.label = "Stop"
+        selected = self._selected_meta()
+        if selected is not None:
+            self._set_detail_refresh_enabled(selected)
+        if error:
+            self.notify(f"Stop failed: {error}", severity="error")
+            return
+        self.notify(message or f"Stop request sent for Donau job {local_job_id}.")
+        self._sync_donau_statuses()
 
     def _refresh_selected_status(self) -> None:
         if self._selected_id is None:

@@ -1,4 +1,4 @@
-"""Advanced settings: pipeline, flags, dsub, and job storage."""
+"""Advanced settings: pipeline, model path, flags, and dsub."""
 
 from __future__ import annotations
 
@@ -19,19 +19,10 @@ from textual.widgets import (
     Static,
 )
 
-from af3_tui.backend.config import load_defaults, save_jobs_root
-from af3_tui.backend.flags import FlagRegistry
-from af3_tui.backend.json_builder import import_any_json
+from af3_tui.backend.config import save_user_settings
+from af3_tui.backend.flags import FlagDef, FlagRegistry
 from af3_tui.backend.models import JobSpec
-from af3_tui.paths import default_jobs_root
 from af3_tui.path_input import PathAutocompleteInput
-
-
-class AdvancedCheckbox(Checkbox):
-    BINDINGS = [
-        Binding("space", "toggle_button", show=False),
-        Binding("enter", "toggle_button", show=False),
-    ]
 
 
 class AdvancedScreen(Screen):
@@ -51,32 +42,24 @@ class AdvancedScreen(Screen):
         super().__init__()
         self.job = job
         self.registry = FlagRegistry.from_config()
-        self._initial_pipeline_selection = job.effective_run_data_pipeline
-        self._initial_pipeline_inference = job.inferred_run_data_pipeline
+        pdb_flag = self.registry.defs.get("pdb_database_path")
+        if pdb_flag is None:
+            self.registry.defs["pdb_database_path"] = FlagDef(
+                name="pdb_database_path",
+                type="str",
+                group="pipeline",
+                ui_visible=True,
+                help="PDB database directory containing template mmCIF files",
+            )
+        else:
+            pdb_flag.group = "pipeline"
+            pdb_flag.ui_visible = True
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="adv_body"):
             yield Static("Advanced settings")
-            yield Static("Pipeline", classes="section")
-            yield AdvancedCheckbox(
-                "Run data pipeline (MSA/templates)",
-                value=self.job.effective_run_data_pipeline,
-                id="run_pipeline",
-            )
-            yield AdvancedCheckbox(
-                "Run inference",
-                value=self.job.run_inference,
-                id="run_inference",
-            )
-
-            defaults = load_defaults()
-            jobs_root = self.job.jobs_root or defaults.get("jobs_root") or default_jobs_root()
-            yield Static("Job storage", classes="section")
-            yield Label("Jobs directory")
-            yield PathAutocompleteInput(value=str(jobs_root), id="jobs_root")
-
-            yield Label("Model dir")
+            yield Static("Model Path", classes="section")
             yield PathAutocompleteInput(value=self.job.model_dir or "", id="model_dir")
 
             yield Static("DSUB resources", classes="section")
@@ -96,95 +79,86 @@ class AdvancedScreen(Screen):
                 "Add new flags in config/run_alphafold_flags.yaml — no code change.",
                 id="flag_help",
             )
+            hidden_flags = {
+                "model_dir",
+                "run_data_pipeline",
+                "run_inference",
+                "json_path",
+                "output_dir",
+            }
+            grouped_flags: Dict[str, list[FlagDef]] = {}
             for fd in self.registry.visible_flags():
-                if fd.name in {
-                    "model_dir",
-                    "run_data_pipeline",
-                    "run_inference",
-                    "json_path",
-                    "output_dir",
-                }:
+                if fd.name not in hidden_flags:
+                    grouped_flags.setdefault(fd.group or "other", []).append(fd)
+            group_titles = {
+                "core": "Core",
+                "pipeline": "Pipeline",
+                "device": "Device",
+                "tuning": "Tuning",
+                "output": "Output",
+            }
+            group_order = ["core", "pipeline", "device", "tuning", "output"]
+            group_order.extend(sorted(set(grouped_flags) - set(group_order)))
+            for group in group_order:
+                flags = grouped_flags.get(group, [])
+                if not flags:
                     continue
-                cur = self.job.flag_overrides.get(fd.name, fd.default)
-                wid = f"flag__{fd.name}"
-                yield Label(f"--{fd.name}  ({fd.type})  {fd.help}")
-                if fd.type == "bool":
-                    yield Checkbox(
-                        fd.name,
-                        value=bool(cur) if cur is not None else False,
-                        id=wid,
-                    )
-                else:
-                    val = "" if cur is None else (
-                        ",".join(str(x) for x in cur) if isinstance(cur, list) else str(cur)
-                    )
-                    yield Input(value=val, id=wid, placeholder="leave empty to omit")
-
-            yield Static("Import JSON", classes="section")
-            yield Button("Upload JSON", id="btn_import")
-            with VerticalScroll(id="import_form"):
-                yield Label("Path to alphafold3 or AlphaFold Server JSON")
-                yield PathAutocompleteInput(id="import_path", placeholder="/path/to/job.json")
-                with Horizontal(classes="row"):
-                    yield Button("Confirm", id="btn_import_confirm")
-                    yield Button("Cancel", id="btn_import_cancel")
+                yield Static(f"{group_titles.get(group, group.title())} flags", classes="section")
+                for fd in flags:
+                    cur = self.job.flag_overrides.get(fd.name, fd.default)
+                    wid = f"flag__{fd.name}"
+                    yield Label(f"--{fd.name}  ({fd.type})  {fd.help}")
+                    if fd.type == "bool":
+                        yield Checkbox(
+                            fd.name,
+                            value=bool(cur) if cur is not None else False,
+                            id=wid,
+                        )
+                    else:
+                        val = "" if cur is None else (
+                            ",".join(str(x) for x in cur) if isinstance(cur, list) else str(cur)
+                        )
+                        yield Input(value=val, id=wid, placeholder="leave empty to omit")
 
             with Horizontal(classes="row"):
                 yield Button("Save & back", id="btn_save")
                 yield Button("Cancel", id="btn_cancel")
         yield Footer()
 
-    def on_mount(self) -> None:
-        self.query_one("#import_form").display = False
-
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_save":
             self.action_save()
         elif event.button.id == "btn_cancel":
             self.app.pop_screen()
-        elif event.button.id == "btn_import":
-            self.query_one("#import_form").display = True
-            self.query_one("#import_path", Input).focus()
-        elif event.button.id == "btn_import_cancel":
-            self.query_one("#import_path", Input).value = ""
-            self.query_one("#import_form").display = False
-            self.query_one("#btn_import", Button).focus()
-        elif event.button.id == "btn_import_confirm":
-            self._import_json()
 
     def action_save(self) -> None:
         self._apply()
         try:
-            save_jobs_root(self.job.jobs_root)
+            save_user_settings(
+                {
+                    "model_dir": self.job.model_dir,
+                    "dsub": {
+                        "name": self.job.dsub.name,
+                        "queue": self.job.dsub.queue,
+                        "nprocs": self.job.dsub.nprocs,
+                        "nnodes": self.job.dsub.nnodes,
+                    },
+                    "flags": dict(self.job.flag_overrides),
+                }
+            )
         except OSError as exc:
-            self.notify(f"Could not save jobs directory: {exc}", severity="error")
+            self.notify(f"Could not save advanced settings: {exc}", severity="error")
             return
         self.notify("Advanced settings saved")
         self.app.pop_screen()
 
     def _apply(self) -> None:
-        self.job.run_inference = self.query_one("#run_inference", Checkbox).value
-
-        raw_jobs_root = self.query_one("#jobs_root", Input).value.strip()
-        if raw_jobs_root:
-            jobs_root = Path(raw_jobs_root).expanduser()
-            if not jobs_root.is_absolute():
-                jobs_root = Path.home() / jobs_root
-            self.job.jobs_root = str(jobs_root)
-        else:
-            self.job.jobs_root = None
-
+        # Pipeline execution is inferred from entity/MSA/template settings.
+        self.job.run_data_pipeline = None
+        self.job.run_inference = True
+        self.job.jobs_root = None
         md = self.query_one("#model_dir", Input).value.strip()
         self.job.model_dir = md or None
-
-
-        selected_pipeline = self.query_one("#run_pipeline", Checkbox).value
-        if selected_pipeline != self._initial_pipeline_selection:
-            self.job.run_data_pipeline = (
-                None
-                if selected_pipeline == self._initial_pipeline_inference
-                else selected_pipeline
-            )
 
         self.job.dsub.name = self.query_one("#dsub_name", Input).value.strip() or "af3"
         self.job.dsub.queue = self.query_one("#dsub_queue", Input).value.strip() or "q_app_cache"
@@ -220,23 +194,7 @@ class AdvancedScreen(Screen):
                     overrides[fd.name] = [x.strip() for x in raw.split(",") if x.strip()]
                 else:
                     overrides[fd.name] = raw
+        overrides.pop("run_inference", None)
+        overrides.pop("run_data_pipeline", None)
+        overrides.pop("template_mmcif_dir", None)
         self.job.flag_overrides = overrides
-
-    def _import_json(self) -> None:
-        path_s = self.query_one("#import_path", Input).value.strip()
-        if not path_s:
-            self.notify("Provide a JSON path", severity="warning")
-            return
-        path = Path(path_s)
-        try:
-            imported = import_any_json(path)
-        except Exception as exc:
-            self.notify(f"Import failed: {exc}", severity="error")
-            return
-        # Merge into current job
-        self.job.name = imported.name
-        self.job.entities = imported.entities
-        self.job.model_seeds = imported.model_seeds
-        self.job.run_data_pipeline = imported.run_data_pipeline
-        self.notify(f"Imported {len(imported.entities)} entities from {path.name}")
-        self.app.pop_screen()

@@ -359,37 +359,6 @@ def test_entity_fields_share_row_and_add_controls_append_one_entity():
     asyncio.run(scenario())
 
 
-def test_advanced_upload_json_form_is_button_revealed():
-    async def scenario():
-        app = Af3TuiApp()
-        async with app.run_test(size=(120, 40)) as pilot:
-            advanced = AdvancedScreen(app.job)
-            app.push_screen(advanced)
-            await pilot.pause()
-            assert advanced.query_one("#import_form").display is False
-            assert not list(advanced.query("#msa_text"))
-
-            button = advanced.query_one("#btn_import")
-            advanced.query_one("#adv_body").scroll_to_widget(
-                button, center=True, animate=False, immediate=True
-            )
-            await pilot.pause()
-            await pilot.click(button)
-            await pilot.pause()
-            assert advanced.query_one("#import_form").display is True
-            assert isinstance(advanced.query_one("#import_path", Input), PathAutocompleteInput)
-            cancel = advanced.query_one("#btn_import_cancel")
-            advanced.query_one("#adv_body").scroll_to_widget(
-                cancel, center=True, animate=False, immediate=True
-            )
-            await pilot.pause()
-            await pilot.click(cancel)
-            await pilot.pause()
-            assert advanced.query_one("#import_form").display is False
-
-    asyncio.run(scenario())
-
-
 def test_add_entity_clears_input_and_rejects_empty_sequence():
     async def scenario():
         app = Af3TuiApp()
@@ -705,35 +674,22 @@ def test_template_editor_uploads_path_and_serializes_indices(tmp_path):
     asyncio.run(scenario())
 
 
-def test_advanced_pipeline_checkbox_toggles_and_saves_override():
+def test_advanced_pipeline_is_automatically_inferred():
     async def scenario():
         app = Af3TuiApp()
         app.job.entities = [
             EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")
         ]
-        async with app.run_test(size=(120, 40)) as pilot:
+        async with app.run_test(size=(120, 40)):
             advanced = AdvancedScreen(app.job)
             app.push_screen(advanced)
-            await pilot.pause()
-            checkbox = advanced.query_one("#run_pipeline", Checkbox)
-            assert checkbox.value is True
-
-            await pilot.click("#run_pipeline")
-            await pilot.pause()
-            assert checkbox.value is False
-
-            checkbox.focus()
-            await pilot.press("enter")
-            await pilot.pause()
-            assert checkbox.value is True
-
-            await pilot.press("space")
-            await pilot.pause()
-            assert checkbox.value is False
+            assert not list(advanced.query("#run_pipeline"))
+            assert not list(advanced.query("#run_inference"))
 
             advanced._apply()
-            assert app.job.run_data_pipeline is False
-            assert app.job.effective_run_data_pipeline is False
+            assert app.job.run_data_pipeline is None
+            assert app.job.effective_run_data_pipeline is True
+            assert app.job.run_inference is True
 
     asyncio.run(scenario())
 
@@ -827,19 +783,28 @@ def test_preview_shows_only_submission_settings_with_auto_seed_by_default():
     asyncio.run(scenario())
 
 
-def test_advanced_screen_edits_jobs_directory(tmp_path):
+def test_advanced_screen_groups_flags_and_keeps_model_path_separate(tmp_path):
     async def scenario():
         app = Af3TuiApp()
         async with app.run_test() as pilot:
             advanced = AdvancedScreen(app.job)
             app.push_screen(advanced)
             await pilot.pause()
-            assert advanced.query_one("#jobs_root", Input).value
+            assert not list(advanced.query("#jobs_root"))
+            assert not list(advanced.query("#pdb_path"))
+            assert advanced.query_one("#model_dir", Input)
+            assert advanced.query_one("#flag__pdb_database_path", Input)
+            assert advanced.query_one("#flag__db_dir", Input)
+            assert advanced.query_one("#flag__pdb_database_path").parent.parent
 
-            custom_root = tmp_path / "custom_jobs"
-            advanced.query_one("#jobs_root", Input).value = str(custom_root)
+            model_path = tmp_path / "models"
+            pdb_path = tmp_path / "pdb"
+            advanced.query_one("#model_dir", Input).value = str(model_path)
+            advanced.query_one("#flag__pdb_database_path", Input).value = str(pdb_path)
             advanced._apply()
-            assert app.job.jobs_root == str(custom_root)
+            assert app.job.model_dir == str(model_path)
+            assert app.job.flag_overrides["pdb_database_path"] == str(pdb_path)
+            assert app.job.jobs_root is None
 
     asyncio.run(scenario())
 

@@ -36,11 +36,35 @@ class DsubSubmitter:
         defaults = load_defaults()
         dsub_cfg = defaults.get("dsub") or {}
         self.dsub_bin = dsub_cfg.get("binary") or "dsub"
+        configured_dkill = dsub_cfg.get("kill_binary")
+        sibling_dkill = Path(self.dsub_bin).with_name("dkill")
+        self.dkill_bin = configured_dkill or (
+            str(sibling_dkill) if sibling_dkill.is_file() else "dkill"
+        )
         configured_djob = dsub_cfg.get("status_binary")
         sibling_djob = Path(self.dsub_bin).with_name("djob")
         self.djob_bin = configured_djob or (
             str(sibling_djob) if sibling_djob.is_file() else "djob"
         )
+
+    def stop_job(self, dsub_job_id: str) -> str:
+        """Request Donau to stop a submitted job using dkill."""
+        if not re.fullmatch(r"\d+", dsub_job_id):
+            raise ValueError(f"Invalid Donau job ID: {dsub_job_id!r}")
+        if not Path(self.dkill_bin).is_file() and shutil.which(self.dkill_bin) is None:
+            raise FileNotFoundError(f"dkill binary not found: {self.dkill_bin}")
+        proc = subprocess.run(
+            [self.dkill_bin, "-y", dsub_job_id],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                (proc.stderr or proc.stdout or f"dkill exited {proc.returncode}").strip()
+            )
+        return (proc.stdout or proc.stderr or "Stop request accepted.").strip()
 
     def query_status(self, dsub_job_id: str) -> str:
         """Return the scheduler state for one submitted Donau job."""

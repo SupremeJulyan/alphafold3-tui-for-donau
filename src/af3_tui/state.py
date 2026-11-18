@@ -25,5 +25,9 @@ def new_job_spec() -> JobSpec:
             stdout=dsub_cfg.get("stdout", "af3_out_%J.log"),
             stderr=dsub_cfg.get("stderr", "af3_err_%J.log"),
         ),
-        flag_overrides=dict(defaults.get("flags") or {}),
+        flag_overrides={
+            name: value
+            for name, value in (defaults.get("flags") or {}).items()
+            if name not in {"run_inference", "run_data_pipeline"}
+        },
     )
