@@ -165,6 +165,11 @@ def _server_entity_to_specs(item: Dict[str, Any]) -> List[EntitySpec]:
                 sequence=pc.get("sequence", ""),
                 copies=int(pc.get("count", 1)),
                 unpaired_msa=pc.get("unpairedMsa"),
+                paired_msa=(
+                    pc.get("pairedMsa")
+                    if pc.get("pairedMsa") is not None
+                    else ("" if pc.get("unpairedMsa") is not None else None)
+                ),
                 modifications=modifications,
                 templates=templates,
             )
@@ -352,6 +357,39 @@ def _bulk_item_dialect(item: Any) -> Optional[str]:
     return None
 
 
+def _resolve_import_template_paths(job: JobSpec, source_path: Path) -> None:
+    """Embed template files referenced by an imported JSON in the job spec."""
+    for entity in job.entities:
+        for index, template in enumerate(entity.templates or []):
+            if template.mmcif is not None or not template.mmcif_path:
+                continue
+            referenced = Path(template.mmcif_path).expanduser()
+            candidates = (
+                [referenced]
+                if referenced.is_absolute()
+                else [Path.cwd() / referenced, source_path.parent / referenced]
+            )
+            candidates.append(source_path.parent / referenced.name)
+            seen = set()
+            resolved = None
+            for candidate in candidates:
+                key = str(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if candidate.is_file():
+                    resolved = candidate
+                    break
+            if resolved is None:
+                raise ValueError(
+                    f"Template mmCIF file could not be found for imported JSON: "
+                    f"{template.mmcif_path}"
+                )
+            entity.templates[index] = template.model_copy(
+                update={"mmcif": resolved.read_text(encoding="utf-8"), "mmcif_path": None}
+            )
+
+
 def load_jobs_json(
     path: Path, *, expected_dialect: Optional[str] = None
 ) -> List[BulkJob]:
@@ -382,6 +420,7 @@ def load_jobs_json(
                     f"Selected {expected_dialect} format, but job {index} uses {actual} format"
                 )
             job = _job_from_bulk_item(item)
+            _resolve_import_template_paths(job, path)
             raw_name = item.get("name") if isinstance(item, dict) else None
             if not raw_name:
                 job.name = f"imported_job_{index}"
