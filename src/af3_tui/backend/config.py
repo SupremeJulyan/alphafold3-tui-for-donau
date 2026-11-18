@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 import yaml
 
-from af3_tui.paths import config_dir
+from af3_tui.paths import config_dir, project_root
 
 
 def load_yaml(path: Path) -> Dict[str, Any]:
@@ -23,48 +23,150 @@ def user_settings_path() -> Path:
     return Path.home() / ".af3_tui" / "config" / "settings.yaml"
 
 
+def user_job_settings_path() -> Path:
+    return Path.home() / ".af3_tui" / "config" / "job.yaml"
+
+
+def user_flag_registry_path() -> Path:
+    return Path.home() / ".af3_tui" / "config" / "run_alphafold_flags.yaml"
+
+
+def _merge_config(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_config(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _write_model_dir_flag(value: Any) -> None:
+    target = user_flag_registry_path()
+    source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
+    registry = load_yaml(source)
+    model_flag = next(
+        (item for item in registry.get("flags", []) if item.get("name") == "model_dir"),
+        None,
+    )
+    if model_flag is None:
+        raise ValueError("model_dir is missing from run_alphafold_flags.yaml")
+
+    bundled = load_yaml(project_root() / "config" / "run_alphafold_flags.yaml")
+    bundled_model_flag = next(
+        (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
+        {},
+    )
+    default_value = value or bundled_model_flag.get("default") or ""
+    if isinstance(default_value, list):
+        default_value = default_value[0] if default_value else ""
+
+    lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.strip() != "- name: model_dir" or len(line) - len(line.lstrip()) != 2:
+            continue
+        default_index = next(
+            (i for i in range(index + 1, len(lines)) if lines[i].startswith("    default:")),
+            None,
+        )
+        if default_index is None:
+            raise ValueError("model_dir flag has no default field")
+        end = default_index + 1
+        while end < len(lines):
+            candidate = lines[end]
+            if candidate.strip() and len(candidate) - len(candidate.lstrip()) <= 4:
+                break
+            end += 1
+        escaped_value = str(default_value).replace("\\", "\\\\").replace("\"", "\\\"")
+        encoded_value = f'"{escaped_value}"'
+        lines[default_index:end] = [f"    default: {encoded_value}\n"]
+        break
+    else:
+        raise ValueError("model_dir is missing from run_alphafold_flags.yaml")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join(lines), encoding="utf-8")
+
+
 @lru_cache(maxsize=1)
 def load_defaults() -> Dict[str, Any]:
     defaults = load_yaml(config_dir() / "app.yaml")
     defaults.pop("jobs_root", None)
+
+    for job_path in dict.fromkeys((config_dir() / "job.yaml", user_job_settings_path())):
+        if job_path.is_file():
+            defaults = _merge_config(defaults, load_yaml(job_path))
+
+    # model_dir is a run_alphafold flag, so its default lives with the flag registry.
+    defaults.pop("model_dir", None)
+    for item in load_flag_defs().get("flags", []):
+        if item.get("name") == "model_dir":
+            value = item.get("default")
+            if isinstance(value, list):
+                value = value[0] if value else None
+            if value is not None:
+                defaults["model_dir"] = value
+            break
+
     for settings_path in dict.fromkeys((config_dir() / "settings.yaml", user_settings_path())):
-        if not settings_path.is_file():
-            continue
-        settings = load_yaml(settings_path)
-        for key in ("model_dir", "run_data_pipeline", "run_inference", "language"):
-            if key in settings:
-                defaults[key] = settings[key]
-        for section in ("dsub",):
-            values = settings.get(section)
-            if isinstance(values, dict):
-                values = dict(values)
-                defaults[section] = {**(defaults.get(section) or {}), **values}
+        if settings_path.is_file():
+            settings = load_yaml(settings_path)
+            if "language" in settings:
+                defaults["language"] = settings["language"]
     return defaults
 
 
 def save_user_settings(updates: Dict[str, Any]) -> None:
     settings_path = user_settings_path()
     settings = load_yaml(settings_path) if settings_path.is_file() else {}
-    settings.pop("jobs_root", None)
-    settings.pop("flags", None)
+    # settings.yaml owns the language preference only.
+    settings = {"language": settings["language"]} if "language" in settings else {}
+
+    job_path = user_job_settings_path()
+    job_settings = load_yaml(job_path) if job_path.is_file() else {}
     for key, value in updates.items():
-        if key == "flags":
-            continue
-        if key == "model_dir" and not value:
-            settings.pop(key, None)
+        if key == "language":
+            settings["language"] = value
+        elif key == "model_dir":
+            _write_model_dir_flag(value)
+            job_settings.pop("model_dir", None)
         elif key == "dsub" and isinstance(value, dict):
-            settings[key] = {**(settings.get(key) or {}), **value}
-        else:
-            settings[key] = value
+            job_settings["dsub"] = {**(job_settings.get("dsub") or {}), **value}
+
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     with settings_path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(settings, f, sort_keys=True)
+        yaml.safe_dump(settings, f, sort_keys=False)
+    job_path.parent.mkdir(parents=True, exist_ok=True)
+    with job_path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(job_settings, f, sort_keys=False)
     reload_config()
 
 
 @lru_cache(maxsize=1)
 def load_flag_defs() -> Dict[str, Any]:
-    return load_yaml(config_dir() / "run_alphafold_flags.yaml")
+    base_path = config_dir() / "run_alphafold_flags.yaml"
+    registry = load_yaml(base_path)
+    user_path = user_flag_registry_path()
+    if not user_path.is_file() or user_path.resolve() == base_path.resolve():
+        return registry
+
+    user_registry = load_yaml(user_path)
+    user_flags = {
+        item.get("name"): item
+        for item in user_registry.get("flags", [])
+        if isinstance(item, dict) and item.get("name")
+    }
+    merged_flags = []
+    seen = set()
+    for item in registry.get("flags", []):
+        name = item.get("name")
+        merged_flags.append(_merge_config(item, user_flags.get(name, {})))
+        seen.add(name)
+    merged_flags.extend(
+        item for name, item in user_flags.items() if name not in seen
+    )
+    registry["flags"] = merged_flags
+    return registry
 
 
 def reload_config() -> None:

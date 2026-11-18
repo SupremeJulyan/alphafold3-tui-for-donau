@@ -4,13 +4,68 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 from textual import events
+from textual.suggester import Suggester
 from textual.widgets import Input
 
 
+def _path_suggestion(raw_path: str) -> str:
+    if not raw_path:
+        return ""
+    if raw_path == "~":
+        return "~/"
+
+    path = Path(raw_path).expanduser()
+    if raw_path.endswith(os.sep):
+        directory = path
+        fragment = ""
+    else:
+        directory = path.parent
+        fragment = path.name
+        if directory == Path("."):
+            directory = Path.cwd()
+
+    try:
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name.casefold())
+    except OSError:
+        return ""
+
+    matching = [entry for entry in entries if entry.name.startswith(fragment)]
+    exact = next(
+        (entry for entry in matching if entry.name == fragment),
+        None,
+    )
+    if exact is not None:
+        return raw_path + os.sep if exact.is_dir() and not raw_path.endswith(os.sep) else raw_path
+    if not matching:
+        return ""
+
+    completion = matching[0]
+    suffix = completion.name[len(fragment) :]
+    if completion.is_dir():
+        suffix += os.sep
+    return raw_path + suffix
+
+
+class FilesystemPathSuggester(Suggester):
+    """Suggest existing filesystem paths for Textual's gray inline completion."""
+
+    def __init__(self) -> None:
+        super().__init__(case_sensitive=True)
+
+    async def get_suggestion(self, value: str) -> str | None:
+        suggestion = _path_suggestion(value)
+        return suggestion or None
+
+
 class PathAutocompleteInput(Input):
-    """Show a faded filesystem completion and accept it with Tab or Right."""
+    """Show a filesystem completion and accept it with Tab or Right."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("suggester", FilesystemPathSuggester())
+        super().__init__(*args, **kwargs)
 
     def on_mount(self) -> None:
         self._update_suggestion()
@@ -32,50 +87,4 @@ class PathAutocompleteInput(Input):
         event.prevent_default()
 
     def _update_suggestion(self) -> None:
-        raw_path = self.value
-        if not raw_path:
-            self._suggestion = ""
-            return
-        if raw_path == "~":
-            self._suggestion = "~/"
-            return
-
-        path = Path(raw_path).expanduser()
-        if raw_path.endswith(os.sep):
-            directory = path
-            fragment = ""
-        else:
-            directory = path.parent
-            fragment = path.name
-            if directory == Path("."):
-                directory = Path.cwd()
-
-        try:
-            entries = sorted(directory.iterdir(), key=lambda entry: entry.name.casefold())
-        except OSError:
-            self._suggestion = ""
-            return
-
-        matching = [
-            entry
-            for entry in entries
-            if entry.name.casefold().startswith(fragment.casefold())
-        ]
-        exact = next(
-            (entry for entry in matching if entry.name.casefold() == fragment.casefold()),
-            None,
-        )
-        if exact is not None:
-            self._suggestion = (
-                raw_path + os.sep if exact.is_dir() and not raw_path.endswith(os.sep) else raw_path
-            )
-            return
-        if not matching:
-            self._suggestion = ""
-            return
-
-        completion = matching[0]
-        suffix = completion.name[len(fragment) :]
-        if completion.is_dir():
-            suffix += os.sep
-        self._suggestion = raw_path + suffix
+        self._suggestion = _path_suggestion(self.value)

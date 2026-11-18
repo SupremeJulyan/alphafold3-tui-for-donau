@@ -13,6 +13,22 @@
 #   deprecated: hide from UI but still accept overrides
 
 flags:
+  - name: model_dir
+    type: str
+    default: /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/model
+    group: core
+    ui_visible: true
+    required: true
+    help: Model / weights directory
+
+  - name: db_dir
+    type: list
+    default:
+      - /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/public_databases
+    group: pipeline
+    ui_visible: true
+    help: Database directories (repeatable)
+
   - name: json_path
     type: str
     default: null
@@ -28,15 +44,6 @@ flags:
     ui_visible: false
     required: true
     help: Output directory (set by submitter)
-
-  - name: model_dir
-    type: str
-    default: 
-      - /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/model
-    group: core
-    ui_visible: true
-    required: true
-    help: Model / weights directory
 
   - name: cpu_device
     type: str
@@ -65,14 +72,6 @@ flags:
     group: pipeline
     ui_visible: true
     help: PDB database directory containing template mmCIF files
-
-  - name: db_dir
-    type: list
-    default:
-      - /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/public_databases
-    group: pipeline
-    ui_visible: true
-    help: Database directories (repeatable)
 
   - name: jackhmmer_n_cpu
     type: int

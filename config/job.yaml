@@ -1,0 +1,14 @@
+af3_exec: /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/bin/run_alphafold
+
+module:
+  use: /work_ssd/software/modulefile/modules
+  load: AlphaFold3/1.0
+
+dsub:
+  name: af3
+  queue: q_app_cache
+  nprocs: 576
+  nnodes: 1
+  stdout: af3_out_%J.log
+  stderr: af3_err_%J.log
+  binary: /opt/batch/cli/bin/dsub

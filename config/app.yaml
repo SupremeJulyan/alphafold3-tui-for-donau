@@ -1,15 +1,4 @@
-# General runtime defaults; site-specific values are in settings.yaml.
-af3_exec: ""  # empty => ${model_dir}/run_alphafold
-
-module:
-  use: /work_ssd/software/modulefile/modules
-  load: AlphaFold3/1.0
-
-dsub:
-  stdout: af3_out_%J.log
-  stderr: af3_err_%J.log
-  binary: /opt/batch/cli/bin/dsub
-
+# General application defaults.
 json:
   dialect: alphafold3
   version: 1

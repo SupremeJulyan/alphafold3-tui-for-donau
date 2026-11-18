@@ -28,6 +28,11 @@ from af3_tui.backend.models import JobSpec
 from af3_tui.path_input import PathAutocompleteInput
 
 
+def _is_path_flag(flag: FlagDef) -> bool:
+    name = flag.name.lower()
+    return name.endswith(("_path", "_dir", "_file")) or "_path_" in name
+
+
 class AdvancedScreen(Screen):
     BINDINGS = [
         Binding("escape", "app.pop_screen", tr("Back")),
@@ -41,7 +46,10 @@ class AdvancedScreen(Screen):
     .setting-field { height: auto; margin-bottom: 1; }
     #flag_help { color: $text-muted; }
     #language { width: 1fr; }
-    #flag__db_dir { height: 4; }
+    .path-list { height: auto; }
+    .path-row { height: 3; margin-bottom: 1; }
+    .path-row Input { width: 1fr; height: 3; }
+    .path-row Button { width: 14; height: 3; }
     #adv_body { padding: 1 3; }
     .section { border-left: solid $primary; padding-left: 1; }
     """
@@ -50,6 +58,7 @@ class AdvancedScreen(Screen):
         super().__init__()
         self.job = job
         self.registry = FlagRegistry.from_config()
+        self._path_row_next: Dict[str, int] = {}
         pdb_flag = self.registry.defs.get("pdb_database_path")
         if pdb_flag is None:
             self.registry.defs["pdb_database_path"] = FlagDef(
@@ -139,11 +148,24 @@ class AdvancedScreen(Screen):
                             val = separator.join(str(x) for x in cur)
                         else:
                             val = "" if cur is None else str(cur)
-                        if fd.name == "db_dir" and fd.type == "list":
-                            yield TextArea(
-                                text=val,
+                        if fd.type == "list" and _is_path_flag(fd):
+                            paths = cur if isinstance(cur, list) else [item.strip() for item in val.splitlines() if item.strip()]
+                            if not paths:
+                                paths = [""]
+                            self._path_row_next[fd.name] = len(paths)
+                            with Vertical(id=f"{wid}__paths", classes="path-list"):
+                                yield Button(tr("Add path"), id=f"add_path__{fd.name}", disabled=len(paths) >= 10)
+                                for index, path_value in enumerate(paths):
+                                    with Horizontal(id=f"path_row__{fd.name}__{index}", classes="path-row"):
+                                        yield PathAutocompleteInput(value=str(path_value), id=f"{wid}__{index}")
+                                        yield Button(tr("Remove path"), id=f"remove_path__{fd.name}__{index}")
+                        elif fd.type == "list":
+                            yield TextArea(text=val, id=wid)
+                        elif _is_path_flag(fd):
+                            yield PathAutocompleteInput(
+                                value=val,
                                 id=wid,
-                                placeholder=tr("One path per line"),
+                                placeholder=tr("leave empty to omit"),
                             )
                         else:
                             yield Input(
@@ -157,11 +179,36 @@ class AdvancedScreen(Screen):
                 yield Button(tr("Discard"), id="btn_cancel")
         yield Footer()
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_save":
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if button_id == "btn_save":
             self.action_save()
-        elif event.button.id == "btn_cancel":
+        elif button_id == "btn_cancel":
             self.app.pop_screen()
+        elif button_id.startswith("add_path__"):
+            await self._add_path_row(button_id.removeprefix("add_path__"))
+        elif button_id.startswith("remove_path__"):
+            path_key = button_id.removeprefix("remove_path__")
+            flag_name, row_index = path_key.rsplit("__", 1)
+            container = self.query_one(f"#flag__{flag_name}__paths", Vertical)
+            await self.query_one(f"#path_row__{flag_name}__{row_index}", Horizontal).remove()
+            self.query_one(f"#add_path__{flag_name}", Button).disabled = False
+
+    async def _add_path_row(self, flag_name: str, value: str = "") -> None:
+        container = self.query_one(f"#flag__{flag_name}__paths", Vertical)
+        if len(list(container.query(".path-row"))) >= 10:
+            self.notify(tr("A maximum of 10 paths is allowed."), severity="warning")
+            return
+        row_index = self._path_row_next.get(flag_name, 0)
+        self._path_row_next[flag_name] = row_index + 1
+        row = Horizontal(id=f"path_row__{flag_name}__{row_index}", classes="path-row")
+        await container.mount(row)
+        await row.mount(
+            PathAutocompleteInput(value=value, id=f"flag__{flag_name}__{row_index}"),
+            Button(tr("Remove path"), id=f"remove_path__{flag_name}__{row_index}"),
+        )
+        if len(list(container.query(".path-row"))) >= 10:
+            self.query_one(f"#add_path__{flag_name}", Button).disabled = True
 
     def action_save(self) -> None:
         self._apply()
@@ -215,6 +262,10 @@ class AdvancedScreen(Screen):
             }:
                 continue
             wid = f"flag__{fd.name}"
+            if fd.type == "list" and _is_path_flag(fd):
+                paths = self.query_one(f"#{wid}__paths", Vertical).query(PathAutocompleteInput)
+                overrides[fd.name] = [path_input.value.strip() for path_input in paths if path_input.value.strip()]
+                continue
             try:
                 widget = self.query_one(f"#{wid}")
             except Exception:
@@ -230,8 +281,7 @@ class AdvancedScreen(Screen):
                 elif fd.type == "float":
                     overrides[fd.name] = float(raw)
                 elif fd.type == "list":
-                    items = raw.replace(",", "\n").splitlines() if fd.name == "db_dir" else raw.split(",")
-                    overrides[fd.name] = [item.strip() for item in items if item.strip()]
+                    overrides[fd.name] = [item.strip() for item in raw.split(",") if item.strip()]
                 else:
                     overrides[fd.name] = raw
         overrides.pop("run_inference", None)
