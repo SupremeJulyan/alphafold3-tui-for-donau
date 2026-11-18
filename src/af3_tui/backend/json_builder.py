@@ -59,20 +59,21 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
                     {"ptmType": item.ptm_type, "ptmPosition": item.ptm_position}
                     for item in ent.modifications
                 ]
-            templates = []
-            for template in ent.templates or []:
-                item: Dict[str, Any] = {
-                    "queryIndices": template.query_indices,
-                    "templateIndices": template.template_indices,
-                }
-                if template.mmcif is not None:
-                    item["mmcif"] = template.mmcif
-                elif template.mmcif_path is not None:
-                    item["mmcifPath"] = template.mmcif_path
-                else:
-                    raise ValueError("Template needs mmCIF content or a file path")
-                templates.append(item)
-            body["templates"] = templates
+            if ent.templates is not None:
+                templates = []
+                for template in ent.templates:
+                    item: Dict[str, Any] = {
+                        "queryIndices": template.query_indices,
+                        "templateIndices": template.template_indices,
+                    }
+                    if template.mmcif is not None:
+                        item["mmcif"] = template.mmcif
+                    elif template.mmcif_path is not None:
+                        item["mmcifPath"] = template.mmcif_path
+                    else:
+                        raise ValueError("Template needs mmCIF content or a file path")
+                    templates.append(item)
+                body["templates"] = templates
             sequences.append({"protein": body})
 
         elif ent.entity_type == EntityType.DNA:
