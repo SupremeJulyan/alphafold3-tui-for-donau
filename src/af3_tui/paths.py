@@ -20,6 +20,10 @@ def project_root() -> Path:
 
 
 def config_dir() -> Path:
+    """Return per-user configuration, falling back to bundled defaults in dev."""
+    user_config = Path.home() / ".af3_tui" / "config"
+    if user_config.is_dir():
+        return user_config
     return project_root() / "config"
 
 
@@ -28,4 +32,4 @@ def templates_dir() -> Path:
 
 
 def default_jobs_root() -> Path:
-    return Path.home() / ".af3_jobs"
+    return Path.home() / ".af3_tui" / "jobs"

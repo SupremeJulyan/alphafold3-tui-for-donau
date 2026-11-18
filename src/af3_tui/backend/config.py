@@ -20,7 +20,7 @@ def load_yaml(path: Path) -> Dict[str, Any]:
 
 
 def user_settings_path() -> Path:
-    return Path.home() / ".config" / "af3_tui" / "settings.yaml"
+    return Path.home() / ".af3_tui" / "settings.yaml"
 
 
 @lru_cache(maxsize=1)
