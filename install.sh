@@ -7,6 +7,8 @@ BIN_DIR="$HOME_DIR/.local/bin"
 DATA_DIR="$HOME_DIR/.af3_tui"
 CONFIG_DIR="$DATA_DIR/config"
 LAUNCHER="$BIN_DIR/af3-tui"
+VENV_DIR="$DATA_DIR/venv"
+VENV_PYTHON="$VENV_DIR/bin/python"
 PYTHON_CMD="${PYTHON:-python3}"
 
 if [[ ! -f "$PROJECT_ROOT/pyproject.toml" || ! -f "$PROJECT_ROOT/src/af3_tui/__main__.py" ]]; then
@@ -19,13 +21,23 @@ if ! PYTHON_BIN="$(command -v "$PYTHON_CMD")"; then
   exit 1
 fi
 
-if ! "$PYTHON_BIN" -c 'import textual, pydantic, yaml' >/dev/null 2>&1; then
-  echo "The selected Python ($PYTHON_BIN) is missing textual, pydantic, or PyYAML." >&2
-  echo "install.sh does not install packages; select an environment that already has these dependencies." >&2
+mkdir -p "$BIN_DIR" "$CONFIG_DIR" "$DATA_DIR/jobs"
+if [[ ! -x "$VENV_PYTHON" ]]; then
+  "$PYTHON_BIN" -m venv "$VENV_DIR"
+fi
+if ! "$VENV_PYTHON" -c 'import textual, pydantic, yaml' >/dev/null 2>&1; then
+  WHEELHOUSE="$PROJECT_ROOT/.offline-wheelhouse"
+  if [[ ! -d "$WHEELHOUSE" ]]; then
+    echo "Dependency wheelhouse not found: $WHEELHOUSE" >&2
+    exit 1
+  fi
+  "$VENV_PYTHON" -m pip install --no-index --find-links "$WHEELHOUSE" textual pydantic PyYAML
+fi
+if ! "$VENV_PYTHON" -c 'import textual, pydantic, yaml' >/dev/null 2>&1; then
+  echo "Could not load af3-tui dependencies from the project wheelhouse." >&2
   exit 1
 fi
-
-mkdir -p "$BIN_DIR" "$CONFIG_DIR" "$DATA_DIR/jobs"
+PYTHON_BIN="$VENV_PYTHON"
 for config_file in "$PROJECT_ROOT"/config/*.yaml; do
   [[ -f "$config_file" ]] || continue
   target="$CONFIG_DIR/$(basename -- "$config_file")"
@@ -146,4 +158,4 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
 else
   echo "Run: af3-tui"
 fi
-echo "No packages were installed."
+echo "Runtime environment: $VENV_DIR"
