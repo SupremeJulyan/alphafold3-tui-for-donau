@@ -11,6 +11,52 @@ import yaml
 from af3_tui.paths import config_dir, project_root
 
 
+class _IndentedSafeDumper(yaml.SafeDumper):
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> Any:
+        return super().increase_indent(flow, False)
+
+
+def _dump_flag_yaml(data: Dict[str, Any]) -> str:
+    return yaml.dump(
+        data,
+        Dumper=_IndentedSafeDumper,
+        sort_keys=False,
+        allow_unicode=True,
+        indent=2,
+    )
+
+
+_PATH_FLAG_TYPES = {
+    "model_dir": "directory",
+    "db_dir": "directory",
+    "json_path": "file",
+    "output_dir": "directory",
+    "pdb_database_path": "directory",
+    "jax_compilation_cache_dir": "directory",
+}
+
+
+def _validate_flag_paths(values: Dict[str, Any]) -> None:
+    for name, path_type in _PATH_FLAG_TYPES.items():
+        value = values.get(name)
+        if value is None or value == "" or value == []:
+            continue
+        if name == "db_dir" and isinstance(value, str):
+            paths = [item.strip() for item in value.split(",") if item.strip()]
+        else:
+            paths = value if isinstance(value, (list, tuple)) else [value]
+        for raw_path in paths:
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                raise ValueError("{} contains an empty or invalid path".format(name))
+            path = Path(raw_path).expanduser()
+            valid = path.is_file() if path_type == "file" else path.is_dir()
+            if not valid:
+                expected = "an existing file" if path_type == "file" else "an existing directory"
+                raise ValueError(
+                    "{} must point to {}: {}".format(name, expected, raw_path)
+                )
+
+
 def load_yaml(path: Path) -> Dict[str, Any]:
     with path.open("r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -52,48 +98,29 @@ def _write_model_dir_flag(value: Any) -> None:
     )
     if bundled_model_flag is None:
         raise ValueError("model_dir is missing from bundled run_alphafold_flags.yaml")
+
     model_flag = next(
         (item for item in registry.get("flags", []) if item.get("name") == "model_dir"),
         None,
     )
     if model_flag is None:
-        registry.setdefault("flags", []).insert(0, dict(bundled_model_flag))
-        model_flag = registry["flags"][0]
+        model_flag = dict(bundled_model_flag)
+        registry.setdefault("flags", []).insert(0, model_flag)
 
-    bundled = bundled
-    bundled_model_flag = next(
-        (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
-        {},
-    )
     default_value = value or bundled_model_flag.get("default") or ""
     if isinstance(default_value, list):
         default_value = default_value[0] if default_value else ""
-
-    lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if line.strip() != "- name: model_dir" or len(line) - len(line.lstrip()) != 2:
-            continue
-        default_index = next(
-            (i for i in range(index + 1, len(lines)) if lines[i].startswith("    default:")),
-            None,
+    if not isinstance(default_value, str) or not default_value.strip():
+        raise ValueError("model_dir must be a non-empty directory path")
+    model_path = Path(default_value).expanduser()
+    if not model_path.is_dir():
+        raise ValueError(
+            "model_dir does not exist or is not a directory: {}".format(default_value)
         )
-        if default_index is None:
-            raise ValueError("model_dir flag has no default field")
-        end = default_index + 1
-        while end < len(lines):
-            candidate = lines[end]
-            if candidate.strip() and len(candidate) - len(candidate.lstrip()) <= 4:
-                break
-            end += 1
-        escaped_value = str(default_value).replace("\\", "\\\\").replace("\"", "\\\"")
-        encoded_value = f'"{escaped_value}"'
-        lines[default_index:end] = [f"    default: {encoded_value}\n"]
-        break
-    else:
-        raise ValueError("model_dir is missing from run_alphafold_flags.yaml")
+    model_flag["default"] = default_value
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("".join(lines), encoding="utf-8")
+    target.write_text(_dump_flag_yaml(registry), encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
@@ -127,6 +154,7 @@ def load_defaults() -> Dict[str, Any]:
 def _write_flag_defaults(overrides: Dict[str, Any]) -> None:
     if not overrides:
         return
+    _validate_flag_paths(overrides)
     target = user_flag_registry_path()
     source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
     registry = load_yaml(source)
@@ -135,10 +163,18 @@ def _write_flag_defaults(overrides: Dict[str, Any]) -> None:
         if name in by_name and name != "model_dir":
             by_name[name]["default"] = value
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(yaml.safe_dump(registry, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    target.write_text(_dump_flag_yaml(registry), encoding="utf-8")
 
 
 def save_user_settings(updates: Dict[str, Any]) -> None:
+    path_values: Dict[str, Any] = {}
+    if "model_dir" in updates:
+        path_values["model_dir"] = updates["model_dir"]
+    flag_overrides = updates.get("flag_overrides")
+    if isinstance(flag_overrides, dict):
+        path_values.update(flag_overrides)
+    _validate_flag_paths(path_values)
+
     settings_path = user_settings_path()
     settings = load_yaml(settings_path) if settings_path.is_file() else {}
     # settings.yaml owns the language preference only.
