@@ -95,6 +95,43 @@ class JobStore:
         )
         return job_dir
 
+    @property
+    def current_draft_dir(self) -> Path:
+        """Stable location for the automatically saved composer draft."""
+        return self.root / "current_draft"
+
+    def save_current_draft(self, spec: JobSpec) -> Path:
+        """Create or replace the hidden draft restored when the TUI starts."""
+        job_dir = self.current_draft_dir
+        job_dir.mkdir(parents=True, exist_ok=True)
+        previous = self.read_meta(job_dir)
+        self.write_meta(
+            job_dir,
+            {
+                "job_id": "current_draft",
+                "name": spec.name,
+                "created_at": previous.get("created_at", _utc_now()),
+                "updated_at": _utc_now(),
+                "status": "saved_draft",
+                "dsub_job_id": None,
+                "hidden_from_history": True,
+                "spec": spec.model_dump(mode="json"),
+                "paths": {},
+            },
+        )
+        return job_dir
+
+    def load_current_draft(self) -> Optional[JobSpec]:
+        """Load the hidden composer draft, or return None when it is unavailable."""
+        try:
+            meta = self.read_meta(self.current_draft_dir)
+            raw_spec = meta.get("spec")
+            if meta.get("status") != "saved_draft" or not isinstance(raw_spec, dict):
+                return None
+            return JobSpec.model_validate(raw_spec)
+        except (OSError, TypeError, ValueError):
+            return None
+
     def write_meta(self, job_dir: Path, meta: Dict[str, Any]) -> None:
         path = job_dir / "meta.json"
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")

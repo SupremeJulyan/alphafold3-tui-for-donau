@@ -155,6 +155,7 @@ class ComposeScreen(Screen):
         self._adding_new_entity = False
         self._editor_open = False
         self._import_jobs: list[JobSpec] = []
+        self._draft_save_timer = None
 
     def compose(self) -> ComposeResult:
         defaults = load_defaults()
@@ -315,6 +316,9 @@ class ComposeScreen(Screen):
         self.job.flag_overrides = dict(spec.flag_overrides)
         self.job.dsub = spec.dsub.model_copy(deep=True)
         self.job.model_dir = spec.model_dir
+        self.job.jobs_root = spec.jobs_root
+        self.job.dialect = spec.dialect
+        self.job.version = spec.version
         self._adding_new_entity = False
         self._selected = 0 if self.job.entities else None
         self._editor_open = True
@@ -570,6 +574,35 @@ class ComposeScreen(Screen):
         if event.input.id in ("ent_copies", "ent_ccd_code"):
             self._refresh_validation()
 
+    def _schedule_draft_save(self) -> None:
+        if not self.is_mounted:
+            return
+        if self._draft_save_timer is not None:
+            self._draft_save_timer.stop()
+        self._draft_save_timer = self.set_timer(0.4, self._persist_current_draft)
+
+    def _persist_current_draft(self) -> None:
+        self._draft_save_timer = None
+        spec = self.job.model_copy(deep=True)
+        try:
+            entity = self._read_editor()
+        except (ValueError, TypeError):
+            entity = None
+        if entity is not None and self._entity_has_input(entity):
+            if (
+                self._selected is not None
+                and not self._adding_new_entity
+                and self._selected < len(spec.entities)
+            ):
+                spec.entities[self._selected] = entity
+            else:
+                spec.entities.append(entity)
+        try:
+            root = Path(spec.jobs_root).expanduser() if spec.jobs_root else None
+            JobStore(root=root).save_current_draft(spec)
+        except (OSError, ValueError, TypeError):
+            return
+
     def _refresh_quota(self) -> None:
         try:
             root = Path(self.job.jobs_root).expanduser() if self.job.jobs_root else None
@@ -724,22 +757,7 @@ class ComposeScreen(Screen):
             self._import_jobs = []
             self._set_import_status(f"Import failed: {exc}", 0)
             return False
-        store = (
-            JobStore(root=Path(self.job.jobs_root).expanduser())
-            if self.job.jobs_root
-            else JobStore()
-        )
-        self._import_jobs = []
-        draft_failures = []
-        for entry in entries:
-            if entry.job is None:
-                continue
-            try:
-                store.save_draft(entry.job)
-            except OSError as exc:
-                draft_failures.append(f"job {entry.index}: {exc}")
-            else:
-                self._import_jobs.append(entry.job)
+        self._import_jobs = [entry.job for entry in entries if entry.job is not None]
         invalid = [entry for entry in entries if entry.job is None]
         if invalid:
             first = invalid[0]
@@ -750,12 +768,7 @@ class ComposeScreen(Screen):
             if len(invalid) > 1:
                 message += f" (+{len(invalid) - 1} more)"
         else:
-            message = f"{len(entries)} jobs to process"
-        if draft_failures:
-            message = (
-                f"Saved {len(self._import_jobs)} of {len(entries)} drafts · "
-                f"{draft_failures[0]}"
-            )
+            message = f"{len(self._import_jobs)} job(s) ready to load"
         self._set_import_status(message, len(self._import_jobs))
         return bool(self._import_jobs)
 
@@ -840,15 +853,14 @@ class ComposeScreen(Screen):
         return True
 
     def _save_draft(self) -> None:
+        if self._draft_save_timer is not None:
+            self._draft_save_timer.stop()
+            self._draft_save_timer = None
         if not self._commit_job_editor():
             return
-        store = (
-            JobStore(root=Path(self.job.jobs_root).expanduser())
-            if self.job.jobs_root
-            else JobStore()
-        )
         try:
-            job_dir = store.save_draft(self.job)
+            root = Path(self.job.jobs_root).expanduser() if self.job.jobs_root else None
+            job_dir = JobStore(root=root).save_draft(self.job)
         except Exception as exc:
             self.notify(f"Save failed: {exc}", severity="error")
             return
@@ -879,6 +891,7 @@ class ComposeScreen(Screen):
             self._adding_new_entity = True
             self.query_one("#ent_type", Select).value = EntityType.PROTEIN
             self._reset_editor()
+            self._schedule_draft_save()
         elif bid == "btn_clear_options":
             self._clear_current_options()
         elif bid == "btn_delete":
@@ -934,12 +947,34 @@ class ComposeScreen(Screen):
             self._open_import_form()
         elif bid == "btn_import_confirm":
             if self._parse_import():
-                count = len(self._import_jobs)
+                imported = list(self._import_jobs)
+                self.load_spec(imported[0])
+                additional = imported[1:]
+                saved_additional = 0
+                if additional:
+                    try:
+                        root = (
+                            Path(self.job.jobs_root).expanduser()
+                            if self.job.jobs_root
+                            else None
+                        )
+                        store = JobStore(root=root)
+                        for job in additional:
+                            store.save_draft(job)
+                            saved_additional += 1
+                    except OSError as exc:
+                        self.notify(
+                            f"Loaded {imported[0].name}; could not save all additional jobs: {exc}",
+                            severity="warning",
+                        )
                 self._close_import_form()
-                from af3_tui.screens.history import HistoryScreen
-
-                self.app.push_screen(HistoryScreen(self.job))
-                self.notify(f"Saved {count} imported job(s) as drafts")
+                if additional:
+                    self.notify(
+                        f"Loaded {imported[0].name} in the editor; saved "
+                        f"{saved_additional} additional job(s) as drafts"
+                    )
+                else:
+                    self.notify(f"Loaded {imported[0].name} in the editor")
         elif bid == "btn_import_cancel":
             self._close_import_form()
         elif bid == "btn_save_draft":
