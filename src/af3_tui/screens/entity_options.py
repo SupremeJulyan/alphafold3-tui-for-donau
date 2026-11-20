@@ -166,6 +166,7 @@ class _ModificationEditorBase(ModalScreen):
             yield ListView(id=self._applied_id())
             with Horizontal(classes="dialog_actions"):
                 yield Button(tr("Discard"), id="cancel_mods")
+                yield Button(tr("Close"), id="close_mods")
                 yield Button(tr("Save changes"), id="save_mods")
 
     async def on_mount(self) -> None:
@@ -188,6 +189,7 @@ class _ModificationEditorBase(ModalScreen):
         self.query_one(f"#{self._target_id()}", Static).update(tr("Select a residue"))
         self.query_one(f"#{self._delete_id()}", Button).label = tr("Remove entity")
         self.query_one("#cancel_mods", Button).label = tr("Discard")
+        self.query_one("#close_mods", Button).label = tr("Close")
         self.query_one("#save_mods", Button).label = tr("Save changes")
         select = self.query_one(f"#{self._choice_select_id()}", Select)
         select.prompt = tr("Select")
@@ -269,6 +271,8 @@ class _ModificationEditorBase(ModalScreen):
             self.dismiss(True)
         elif button_id == "cancel_mods":
             self.dismiss(False)
+        elif button_id == "close_mods":
+            self.action_save_changes()
 
     def _select_position(self, position: int) -> None:
         if position < 1 or position > self._total():
@@ -453,6 +457,7 @@ class CustomMsaEditorScreen(ModalScreen):
             yield Static("", id="msa_status")
             with Horizontal(classes="dialog_actions"):
                 yield Button(tr("Discard"), id="cancel_msa")
+                yield Button(tr("Close"), id="close_msa")
                 yield Button(tr("Save changes"), id="save_msa")
 
     def on_mount(self) -> None:
@@ -467,6 +472,7 @@ class CustomMsaEditorScreen(ModalScreen):
         self.query_one("#msa_upload", RadioButton).label = tr("Provide paired and unpaired A3M files")
         self.query_one("#save_msa", Button).label = tr("Save changes")
         self.query_one("#cancel_msa", Button).label = tr("Discard")
+        self.query_one("#close_msa", Button).label = tr("Close")
         self.query_one("#msa_paired_label", Label).update(tr("Paired MSA path"))
         self.query_one("#msa_unpaired_label", Label).update(tr("Unpaired MSA path"))
         self.query_one("#msa_paired_path", Input).value = entity.paired_msa_path or ""
@@ -531,6 +537,8 @@ class CustomMsaEditorScreen(ModalScreen):
             self.dismiss(False)
         elif button_id == "save_msa":
             self._save()
+        elif button_id == "close_msa":
+            self.action_save_changes()
 
     def action_save_changes(self) -> None:
         self._save()
@@ -629,6 +637,7 @@ class TemplateSettingsScreen(ModalScreen):
                     yield Button(tr("Remove template"), id="remove_template")
             with Horizontal(classes="dialog_actions"):
                 yield Button(tr("Discard"), id="cancel_templates")
+                yield Button(tr("Close"), id="close_templates")
                 yield Button(tr("Save changes"), id="save_templates")
 
     def on_mount(self) -> None:
@@ -654,6 +663,7 @@ class TemplateSettingsScreen(ModalScreen):
             button.label = tr(label)
         self.query_one("#save_templates", Button).label = tr("Save changes")
         self.query_one("#cancel_templates", Button).label = tr("Discard")
+        self.query_one("#close_templates", Button).label = tr("Close")
         self.query_one("#load_template_mapping", Button).label = tr("Load mapping")
         self.query_one("#add_template", Button).label = tr("Add template")
         self.query_one("#remove_template", Button).label = tr("Remove template")
@@ -870,6 +880,8 @@ class TemplateSettingsScreen(ModalScreen):
             self.dismiss(False)
         elif button_id == "save_templates":
             self._save()
+        elif button_id == "close_templates":
+            self.action_save_changes()
 
     def action_save_changes(self) -> None:
         self._save()
