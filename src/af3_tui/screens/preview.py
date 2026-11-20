@@ -13,6 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static, Switch
 
 from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
+from af3_tui.backend.config import save_user_settings
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.models import EntityType, JobSpec
 from af3_tui.backend.store import JobStore
@@ -70,6 +71,9 @@ class PreviewScreen(Screen):
                 tr("Generated name; edit if needed."),
                 id="name_hint",
             )
+            with Horizontal(classes="form-row"):
+                yield Label(tr("Queue"))
+                yield Input(value=self.job.dsub.queue, id="dsub_queue")
             with Horizontal(classes="form-row"):
                 yield Label(tr("Seed"))
                 yield Input(value=seeds, id="model_seed", placeholder=tr("Automatic"))
@@ -159,6 +163,11 @@ class PreviewScreen(Screen):
             self.notify(tr("Name is required"), severity="warning")
             return False
 
+        queue = self.query_one("#dsub_queue", Input).value.strip()
+        if not queue:
+            self.notify(tr("Queue is required"), severity="warning")
+            return False
+
         if self._seed_auto():
             seeds: list[int] = []
         else:
@@ -180,6 +189,7 @@ class PreviewScreen(Screen):
 
         self.job.name = JobSpec(name=name).name
         self.job.model_seeds = seeds
+        self.job.dsub.queue = queue
         return True
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -200,6 +210,7 @@ class PreviewScreen(Screen):
         if not self._apply_submission_fields():
             return
         try:
+            save_user_settings({"dsub": {"queue": self.job.dsub.queue}})
             result = DsubSubmitter().submit(self.job, dry_run=dry_run)
         except Exception as exc:
             self.query_one("#result", Static).update(f"Failed: {exc}")

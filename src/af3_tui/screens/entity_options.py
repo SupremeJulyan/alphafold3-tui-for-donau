@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -92,6 +93,7 @@ def _press_radio(radio_set: RadioSet, index: int) -> None:
 class _ModificationEditorBase(ModalScreen):
     """Shared residue-strip editor used by PTMs and base modifications."""
 
+    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
     PAGE_SIZE = 60
 
@@ -196,6 +198,10 @@ class _ModificationEditorBase(ModalScreen):
         self.query_one("#save_mods", Button).disabled = True
         self.call_later(self._render_strip)
         self._render_applied()
+
+    def action_save_changes(self) -> None:
+        self.entity.modifications = list(self.modifications)
+        self.dismiss(True)
 
     # ---- rendering ------------------------------------------------------
     def _total(self) -> int:
@@ -405,6 +411,7 @@ class NucleicAcidModificationEditorScreen(_ModificationEditorBase):
 class CustomMsaEditorScreen(ModalScreen):
     """Custom MSA dialog: internal MSA (default) or paired/unpaired uploads."""
 
+    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
@@ -525,6 +532,9 @@ class CustomMsaEditorScreen(ModalScreen):
         elif button_id == "save_msa":
             self._save()
 
+    def action_save_changes(self) -> None:
+        self._save()
+
     def _save(self) -> None:
         upload = not self._internal_msa()
         if not upload:
@@ -562,6 +572,7 @@ class CustomMsaEditorScreen(ModalScreen):
 class TemplateSettingsScreen(ModalScreen):
     """Template settings with the four Server radio options."""
 
+    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
@@ -859,6 +870,9 @@ class TemplateSettingsScreen(ModalScreen):
             self.dismiss(False)
         elif button_id == "save_templates":
             self._save()
+
+    def action_save_changes(self) -> None:
+        self._save()
 
     def _save(self) -> None:
         index = self.query_one("#tpl_mode", RadioSet).pressed_index
