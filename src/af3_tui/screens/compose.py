@@ -88,15 +88,9 @@ class BulkSubmitConfirmScreen(ModalScreen[bool]):
 
 class ComposeScreen(Screen):
     BINDINGS = [
-        Binding("a", "add_protein", "Add protein"),
-        Binding("p", "preview", "Preview"),
-        Binding("h", "history", tr("Job Lists")),
-        Binding("v", "advanced", tr("Settings")),
-        Binding("c", "clear_entities", "Clear"),
         Binding("ctrl+e", "toggle_entity_editor", "Toggle entity", show=False),
         Binding("ctrl+up", "move_entity_up", "Move up", show=False),
         Binding("ctrl+down", "move_entity_down", "Move down", show=False),
-        Binding("q", "app.quit", "Quit"),
     ]
 
     CSS = """
@@ -240,6 +234,7 @@ class ComposeScreen(Screen):
                 yield Button(tr("Save Draft"), id="btn_save_draft")
                 yield Button(tr("Job Lists"), id="btn_history")
                 yield Button(tr("Settings"), id="btn_advanced")
+                yield Button(tr("Quit"), id="btn_quit")
 
         with Vertical(id="more_menu"):
             yield Button(tr("Protein modifications"), id="btn_ptms")
@@ -249,7 +244,8 @@ class ComposeScreen(Screen):
             yield Button(tr("Reverse DNA"), id="btn_reverse_complement")
             yield Button(tr("Reset options"), id="btn_clear_options")
             yield Button(tr("Remove entity"), id="btn_delete")
-        yield Footer()
+            yield Button(tr("Close"), id="btn_close_options")
+
 
     def refresh_language(self) -> None:
         self.query_one("#inputs_title", Static).update(tr("ENTITIES"))
@@ -269,6 +265,7 @@ class ComposeScreen(Screen):
             "#btn_save_draft": "Save Draft",
             "#btn_history": "Job Lists",
             "#btn_advanced": "Settings",
+            "#btn_quit": "Quit",
             "#btn_ptms": "Protein modifications",
             "#btn_custom_msa": "Custom MSA",
             "#btn_template_settings": "Template search",
@@ -276,6 +273,7 @@ class ComposeScreen(Screen):
             "#btn_reverse_complement": "Reverse DNA",
             "#btn_clear_options": "Reset options",
             "#btn_delete": "Remove entity",
+            "#btn_close_options": "Close",
         }
         for selector, label in labels.items():
             self.query_one(selector, Button).label = tr(label)
@@ -903,6 +901,9 @@ class ComposeScreen(Screen):
             if visible:
                 self._update_more_options()
                 self._position_more_menu()
+        elif bid == "btn_close_options":
+            self._set_more_menu_visible(False)
+            self.query_one("#btn_more", Button).focus()
         elif bid in ("btn_ptms", "btn_custom_msa", "btn_template_settings"):
             if not self._commit_job_editor() or self._selected is None:
                 return
@@ -985,6 +986,8 @@ class ComposeScreen(Screen):
             self.action_history()
         elif bid == "btn_advanced":
             self.action_advanced()
+        elif bid == "btn_quit":
+            self.app.exit()
 
     def _clear_current_options(self) -> None:
         if not self._commit_job_editor() or self._selected is None:
