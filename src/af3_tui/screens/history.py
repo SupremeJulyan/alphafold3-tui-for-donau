@@ -26,7 +26,6 @@ HISTORY_STATUSES = (
     ("Completed", "completed"),
     ("Saved draft", "saved_draft"),
     ("In progress", "in_progress"),
-    ("Examples", "examples"),
     ("Failed", "failed"),
 )
 
