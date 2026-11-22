@@ -186,11 +186,11 @@ class HistoryScreen(Screen):
                     yield Button(tr("Refresh"), id="btn_refresh")
             with Vertical(id="job_detail"):
                 with Horizontal(id="status_panel"):
-                    yield Static(tr("Select a job to view its status."), id="result")
+                    yield Static(tr("Select a job to see results."), id="result")
                 with VerticalScroll(id="detail_scroll"):
                     yield Static(tr("No job selected"), id="detail")
                 with VerticalScroll(id="information_scroll"):
-                    yield Static(tr("Select a job to view its input."), id="information")
+                    yield Static(tr("Select a job to see information."), id="information")
 
     def on_mount(self) -> None:
         self.action_refresh()
@@ -303,7 +303,7 @@ class HistoryScreen(Screen):
             None,
         )
         if selected_index is None:
-            message = "No matching jobs." if not self._filtered else "Select a job"
+            message = tr("No jobs found.") if not self._filtered else tr("Select a job")
             self._clear_selection(message)
         else:
             meta = self._metas[selected_index]
@@ -401,9 +401,9 @@ class HistoryScreen(Screen):
         self.query_one("#detail", Static).update(message)
         result = self.query_one("#result", Static)
         result.remove_class("success", "failed", "running")
-        result.update("Select a job to see results.")
+        result.update(tr("Select a job to see results."))
         self.query_one("#information", Static).update(
-            "Select a job to see information."
+            tr("Select a job to see information.")
         )
 
     def _stdout_path(self, meta: dict) -> Path | None:
