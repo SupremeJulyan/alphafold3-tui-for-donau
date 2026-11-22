@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
@@ -49,7 +48,6 @@ from af3_tui.i18n import tr
 class BulkSubmitConfirmScreen(ModalScreen[bool]):
     """Confirm an imported batch before submitting it to Donau."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     CSS = """
     BulkSubmitConfirmScreen { align: center middle; }
@@ -87,11 +85,6 @@ class BulkSubmitConfirmScreen(ModalScreen[bool]):
 
 
 class ComposeScreen(Screen):
-    BINDINGS = [
-        Binding("ctrl+e", "toggle_entity_editor", "Toggle entity", show=False),
-        Binding("ctrl+up", "move_entity_up", "Move up", show=False),
-        Binding("ctrl+down", "move_entity_down", "Move down", show=False),
-    ]
 
     CSS = """
     ComposeScreen { layout: vertical; layers: base overlay; }
@@ -105,6 +98,7 @@ class ComposeScreen(Screen):
     #import_form { height: auto; border: solid $panel; padding: 1; }
     #import_title { text-style: bold; height: auto; }
     #import_path { width: 1fr; }
+    #entity_order { height: auto; align-horizontal: right; }
     #entity_list { height: auto; max-height: 8; width: 1fr; border: solid $primary; }
     #empty_entities { color: $text-muted; padding: 1 2; }
     #entity_add { height: auto; align-horizontal: right; }
@@ -128,7 +122,7 @@ class ComposeScreen(Screen):
     #type_field, #copies_field { width: 1fr; }
     #sequence_field { width: 3fr; min-height: 4; }
     #ent_type, #ent_copies, #ent_sequence { width: 1fr; }
-    #ent_sequence { height: 3; }
+    #ent_copies, #ent_sequence { height: 5; }
     #sequence_error, #copies_error { height: auto; }
     #locked_hint { height: auto; }
     #ccd_version { height: auto; color: $text-muted; }
@@ -181,6 +175,10 @@ class ComposeScreen(Screen):
             yield Static(tr("ENTITIES"), id="inputs_title")
             yield Static(tr("Workspace empty · add a component to begin."), id="empty_entities")
             yield ListView(id="entity_list")
+            with Horizontal(id="entity_order"):
+                yield Button(tr("Move up"), id="btn_move_up")
+                yield Button(tr("Move down"), id="btn_move_down")
+                yield Button(tr("Delete"), id="btn_delete")
             with Vertical(id="editor"):
                 with Horizontal(id="entity_fields"):
                     with Vertical(id="type_field"):
@@ -243,7 +241,6 @@ class ComposeScreen(Screen):
             yield Button(tr("Base modifications"), id="btn_modifications")
             yield Button(tr("Reverse DNA"), id="btn_reverse_complement")
             yield Button(tr("Reset options"), id="btn_clear_options")
-            yield Button(tr("Remove entity"), id="btn_delete")
             yield Button(tr("Close"), id="btn_close_options")
 
 
@@ -272,7 +269,9 @@ class ComposeScreen(Screen):
             "#btn_modifications": "Base modifications",
             "#btn_reverse_complement": "Reverse DNA",
             "#btn_clear_options": "Reset options",
-            "#btn_delete": "Remove entity",
+            "#btn_move_up": "Move up",
+            "#btn_move_down": "Move down",
+            "#btn_delete": "Delete",
             "#btn_close_options": "Close",
         }
         for selector, label in labels.items():
@@ -558,10 +557,6 @@ class ComposeScreen(Screen):
         reverse_complement.disabled = not (
             entity_type == EntityType.DNA and sequence_valid
         )
-
-        delete = self.query_one("#btn_delete", Button)
-        delete.display = True
-        delete.disabled = False
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area.id == "ent_sequence":
@@ -892,6 +887,12 @@ class ComposeScreen(Screen):
             self._schedule_draft_save()
         elif bid == "btn_clear_options":
             self._clear_current_options()
+        elif bid == "btn_move_up":
+            self._set_more_menu_visible(False)
+            self.action_move_entity_up()
+        elif bid == "btn_move_down":
+            self._set_more_menu_visible(False)
+            self.action_move_entity_down()
         elif bid == "btn_delete":
             self._set_more_menu_visible(False)
             self.action_delete_current()
@@ -1100,27 +1101,9 @@ class ComposeScreen(Screen):
 
     def action_delete_current(self) -> None:
         if self._selected is None:
-            self._adding_new_entity = False
-            self._editor_open = False
-            self._reset_editor()
-            self._sync_list_state()
-            self.notify("Entity draft cleared")
+            self.notify(tr("Select an entity first"), severity="warning")
             return
         self._remove_selected()
-
-    def action_toggle_entity_editor(self) -> None:
-        if not self._editor_open and self._selected is None:
-            self.action_add_protein()
-            return
-        self._editor_open = not self._editor_open
-        self._set_more_menu_visible(False)
-        self._sync_list_state()
-        if self._editor_open:
-            self.query_one("#ent_type", Select).focus()
-        elif self.job.entities:
-            self.query_one("#entity_list", ListView).focus()
-        else:
-            self.query_one("#btn_add_entity", Button).focus()
 
     def action_move_entity_up(self) -> None:
         self._move_selected(-1)
@@ -1129,20 +1112,21 @@ class ComposeScreen(Screen):
         self._move_selected(1)
 
     def _move_selected(self, delta: int) -> None:
-        if self._selected is None or not self.job.entities:
+        if self._selected is None or not 0 <= self._selected < len(self.job.entities):
+            self.notify(tr("Select an entity first"), severity="warning")
             return
         target = self._selected + delta
         if target < 0 or target >= len(self.job.entities):
             return
         if not self._commit_selected_editor():
             return
+        source = self._selected
         entities = self.job.entities
-        entities[self._selected], entities[target] = (
-            entities[target],
-            entities[self._selected],
-        )
+        entities[source], entities[target] = entities[target], entities[source]
         self._selected = target
-        self._refresh_list()
+        self._update_list_item(source)
+        self._update_list_item(target)
+        self.query_one("#entity_list", ListView).index = target
         self._load_editor(target)
         self.notify("Entity order updated")
 

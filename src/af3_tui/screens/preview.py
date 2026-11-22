@@ -7,10 +7,9 @@ from pathlib import Path
 from typing import Optional
 
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static, Switch
+from textual.widgets import Button, DataTable, Header, Input, Label, Static, Switch
 
 from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
 from af3_tui.backend.config import save_user_settings
@@ -33,11 +32,6 @@ _TYPE_LABELS = {
 
 
 class PreviewScreen(Screen):
-    BINDINGS = [
-        Binding("escape", "app.pop_screen", tr("Back")),
-        Binding("s", "submit", tr("Submit")),
-        Binding("d", "dry_run", tr("Dry-run")),
-    ]
 
     CSS = """
     #preview_body { height: 1fr; padding: 2 4; }
@@ -90,8 +84,8 @@ class PreviewScreen(Screen):
         with Horizontal(id="preview_actions"):
             with Horizontal(id="preview_nav"):
                 yield Button(tr("Cancel"), id="btn_back")
+                yield Button(tr("Dry-run"), id="btn_dry")
             yield Button(tr("Submit to Donau"), id="btn_submit")
-        yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one("#summary_table", DataTable)

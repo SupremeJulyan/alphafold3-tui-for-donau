@@ -10,10 +10,9 @@ from threading import Lock
 
 from textual import work
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Header, Input, Label, ListItem, ListView, Select, SelectionList, Static
+from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static
 from rich.table import Table
 
 from af3_tui.backend.dsub import DsubSubmitter
@@ -32,45 +31,9 @@ HISTORY_STATUSES = (
 )
 
 
-class HistoryFilterScreen(ModalScreen):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
-
-    CSS = """
-    HistoryFilterScreen { align: center middle; }
-    #history_filter_dialog { width: 44; height: auto; border: solid $primary; padding: 1 2; }
-    #history_filter_choices { height: 7; }
-    #history_filter_actions { height: auto; }
-    """
-
-    def __init__(self, selected: set[str]) -> None:
-        super().__init__()
-        self.selected = selected
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="history_filter_dialog"):
-            yield Label(tr("Filter jobs"))
-            yield SelectionList(
-                *((tr(label), value, value in self.selected) for label, value in HISTORY_STATUSES),
-                id="history_filter_choices",
-            )
-            with Horizontal(id="history_filter_actions"):
-                yield Button(tr("Apply filter"), id="btn_apply_history_filter")
-                yield Button(tr("Discard"), id="btn_cancel_history_filter")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_apply_history_filter":
-            self.dismiss(set(self.query_one(SelectionList).selected))
-        elif event.button.id == "btn_cancel_history_filter":
-            self.action_cancel()
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
 class RenameJobScreen(ModalScreen[str]):
     """Prompt for a new job name (Server: Rename in the row menu)."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     CSS = """
     RenameJobScreen { align: center middle; }
@@ -108,7 +71,6 @@ class RenameJobScreen(ModalScreen[str]):
 class DeleteJobConfirmScreen(ModalScreen[bool]):
     """Ask for confirmation before deleting one stored job."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     CSS = """
     DeleteJobConfirmScreen { align: center middle; }
@@ -143,10 +105,6 @@ class DeleteJobConfirmScreen(ModalScreen[bool]):
 
 
 class HistoryScreen(Screen):
-    BINDINGS = [
-        Binding("escape", "app.pop_screen", tr("Back")),
-        Binding("r", "refresh", tr("Refresh")),
-    ]
 
     CSS = """
     #history_filters { height: auto; margin-bottom: 1; }
@@ -185,7 +143,6 @@ class HistoryScreen(Screen):
         self._filtered = []
         self._page = 0
         self._page_size = 10
-        self._combined_statuses: set[str] | None = None
         self._selected_id: str | None = None
         self._last_status_error: str | None = None
         self._status_sync_lock = Lock()
@@ -226,6 +183,7 @@ class HistoryScreen(Screen):
                     yield Button(tr("Rename job"), id="btn_rename")
                     yield Button(tr("Stop job"), id="btn_stop_job", disabled=True)
                     yield Button(tr("Back"), id="btn_back")
+                    yield Button(tr("Refresh"), id="btn_refresh")
             with Vertical(id="job_detail"):
                 with Horizontal(id="status_panel"):
                     yield Static(tr("Select a job to view its status."), id="result")
@@ -233,7 +191,6 @@ class HistoryScreen(Screen):
                     yield Static(tr("No job selected"), id="detail")
                 with VerticalScroll(id="information_scroll"):
                     yield Static(tr("Select a job to view its input."), id="information")
-        yield Footer()
 
     def on_mount(self) -> None:
         self.action_refresh()
@@ -249,8 +206,6 @@ class HistoryScreen(Screen):
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "history_status":
-            self._combined_statuses = None
-            self.query_one("#btn_status_filters", Button).label = tr("State filter")
             self._page = 0
             self.action_refresh()
         elif event.select.id == "page_size":
@@ -260,19 +215,6 @@ class HistoryScreen(Screen):
                 self._page_size = 10
             self._page = 0
             self.action_refresh()
-
-    def _apply_status_filter(self, statuses: set[str] | None) -> None:
-        if statuses is None:
-            return
-        all_statuses = {value for _, value in HISTORY_STATUSES}
-        self._combined_statuses = None if statuses == all_statuses else statuses
-        self.query_one("#btn_status_filters", Button).label = (
-            tr("State filter") if self._combined_statuses is None else tr("Statuses: {count}", count=len(statuses))
-        )
-        with self.prevent(Select.Changed):
-            self.query_one("#history_status", Select).value = "all"
-        self._page = 0
-        self.action_refresh()
 
     @staticmethod
     def _category(status: str) -> str:
@@ -327,14 +269,11 @@ class HistoryScreen(Screen):
         search = self.query_one("#history_search", Input).value.strip().casefold()
         status_widget = self.query_one("#history_status", Select)
         filter_status = status_widget.value if isinstance(status_widget.value, str) else "all"
-        statuses = self._combined_statuses
-        if filter_status != "all":
-            statuses = {filter_status}
         jobs = self.store.list_jobs()
         self._filtered = [
             meta
             for meta in jobs
-            if (statuses is None or self._category(str(meta.get("status", ""))) in statuses)
+            if (filter_status == "all" or self._category(str(meta.get("status", ""))) == filter_status)
             and (
                 not search
                 or search in str(meta.get("name", "")).casefold()
@@ -564,10 +503,14 @@ class HistoryScreen(Screen):
         lines = []
         for offset in range(0, len(sequence), 30):
             block = sequence[offset : offset + 30]
-            grouped = " ".join(
-                block[index : index + 10] for index in range(0, len(block), 10)
-            )
-            lines.append(f"{offset + 1:>4} {grouped}")
+            groups = [block[index : index + 10] for index in range(0, len(block), 10)]
+            position = offset
+            markers = []
+            for group in groups:
+                position += len(group)
+                marker = str(position) if len(group) == 10 else ""
+                markers.append(marker.rjust(len(group)))
+            lines.extend(("  ".join(markers).rstrip(), "  ".join(groups)))
         return "\n".join(lines) or "—"
 
     def _output_data_path(self, meta: dict) -> Path | None:
@@ -620,6 +563,7 @@ class HistoryScreen(Screen):
             ids = entity.get("id") or entity.get("ids") or []
             copies = len(ids) if isinstance(ids, (list, tuple)) else 1
             sequence = entity.get("sequence")
+            is_sequence = sequence is not None
             if sequence is None:
                 sequence = entity.get("ccdCodes") or entity.get("ccd_code") or entity.get("ion") or entity.get("smiles") or ""
             if isinstance(sequence, list):
@@ -627,7 +571,7 @@ class HistoryScreen(Screen):
             table.add_row(
                 type_label,
                 str(copies or entity.get("count", 1)),
-                cls._format_sequence(str(sequence)),
+                cls._format_sequence(str(sequence)) if is_sequence else str(sequence) or "—",
             )
         if not entries:
             table.add_row("—", "—", "No sequence information in job output")
@@ -641,7 +585,7 @@ class HistoryScreen(Screen):
             elapsed = self._elapsed_seconds(meta)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("success")
-            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
+            job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
             result.update(
                 f"[bold green]{job_id} JOB SUCCEEDED[/bold green] · "
                 f"[bold]Runtime:[/bold] {runtime}\n"
@@ -655,7 +599,7 @@ class HistoryScreen(Screen):
                 if lines:
                     details = lines[-1]
             result.add_class("failed")
-            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
+            job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
             result.update(
                 f"[bold red]{job_id} JOB FAILED[/bold red] · "
                 f"[bold]Details:[/bold] {details[:120]}"
@@ -666,7 +610,7 @@ class HistoryScreen(Screen):
             elapsed = self._elapsed_seconds(meta)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("running")
-            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
+            job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
             result.update(
                 f"[bold yellow]{job_id} JOB RUNNING[/bold yellow] · "
                 f"[bold]Donau state:[/bold] {state}\n"
@@ -788,17 +732,7 @@ class HistoryScreen(Screen):
         self._render_detail(meta)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_status_filters":
-            value = self.query_one("#history_status", Select).value
-            quick_status = value if isinstance(value, str) else "all"
-            if self._combined_statuses is not None:
-                selected = self._combined_statuses
-            elif quick_status != "all":
-                selected = {quick_status}
-            else:
-                selected = {value for _, value in HISTORY_STATUSES}
-            self.app.push_screen(HistoryFilterScreen(selected), self._apply_status_filter)
-        elif event.button.id == "btn_delete":
+        if event.button.id == "btn_delete":
             self._confirm_delete_selected()
         elif event.button.id == "btn_stop_job":
             self._stop_selected_job()
@@ -806,6 +740,8 @@ class HistoryScreen(Screen):
             self.action_previous_page()
         elif event.button.id == "btn_next":
             self.action_next_page()
+        elif event.button.id == "btn_refresh":
+            self.action_refresh()
         elif event.button.id == "btn_back":
             self.app.pop_screen()
         elif event.button.id == "btn_clone":

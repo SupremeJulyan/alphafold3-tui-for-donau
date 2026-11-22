@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import List, Optional
 
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -93,7 +92,6 @@ def _press_radio(radio_set: RadioSet, index: int) -> None:
 class _ModificationEditorBase(ModalScreen):
     """Shared residue-strip editor used by PTMs and base modifications."""
 
-    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
     PAGE_SIZE = 60
 
@@ -415,7 +413,6 @@ class NucleicAcidModificationEditorScreen(_ModificationEditorBase):
 class CustomMsaEditorScreen(ModalScreen):
     """Custom MSA dialog: internal MSA (default) or paired/unpaired uploads."""
 
-    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
@@ -580,7 +577,6 @@ class CustomMsaEditorScreen(ModalScreen):
 class TemplateSettingsScreen(ModalScreen):
     """Template settings with the four Server radio options."""
 
-    BINDINGS = [Binding("escape", "save_changes", tr("Save changes"))]
     CSS = _EDITOR_CSS
 
     def __init__(self, entity: EntitySpec) -> None:
