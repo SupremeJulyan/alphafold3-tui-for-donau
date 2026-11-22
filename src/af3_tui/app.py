@@ -14,6 +14,15 @@ class Af3TuiApp(App[None]):
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { background: $surface; }
+    Input, TextArea, Select, Checkbox, Switch, DataTable, ListView, ListItem, SelectionList {
+        border: round $primary;
+    }
+    Button {
+        border: round $primary;
+    }
+    #entity_list, #editor, #more_menu, #dialog, #history_filter_dialog, #rename_job_dialog {
+        border: round $primary;
+    }
     """
 
     def __init__(self) -> None:

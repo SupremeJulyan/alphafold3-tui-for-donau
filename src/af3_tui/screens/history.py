@@ -150,7 +150,7 @@ class HistoryScreen(Screen):
 
     CSS = """
     #history_filters { height: auto; margin-bottom: 1; }
-    #history_search { width: 2fr; }
+    #history_search { width: 2fr; height: 5; }
     #history_status { width: 1fr; }
     #page_size { width: 1fr; }
     #hist_main { height: 1fr; }
@@ -205,7 +205,7 @@ class HistoryScreen(Screen):
                 value="all",
                 id="history_status",
             )
-            yield Button(tr("State filter"), id="btn_status_filters")
+
             yield Select(
                 [(f"{size} rows", str(size)) for size in (10, 25, 50)],
                 value="10",
@@ -217,7 +217,7 @@ class HistoryScreen(Screen):
                 with Horizontal(id="history_paging"):
                     yield Button(tr("Prev"), id="btn_previous")
                     yield Static("0 of 0", id="page_info")
-                    yield Button("Next", id="btn_next")
+                    yield Button(tr("Next"), id="btn_next")
                 with Horizontal(classes="history_actions"):
                     yield Button(tr("Delete"), id="btn_delete")
                     yield Button(tr("Export ZIP"), id="btn_export", disabled=True)
@@ -641,8 +641,9 @@ class HistoryScreen(Screen):
             elapsed = self._elapsed_seconds(meta)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("success")
+            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
             result.update(
-                "[bold green]JOB SUCCEEDED[/bold green] · "
+                f"[bold green]{job_id} JOB SUCCEEDED[/bold green] · "
                 f"[bold]Runtime:[/bold] {runtime}\n"
                 f"[bold]Output:[/bold] {output}"
             )
@@ -654,8 +655,9 @@ class HistoryScreen(Screen):
                 if lines:
                     details = lines[-1]
             result.add_class("failed")
+            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
             result.update(
-                "[bold red]JOB FAILED[/bold red] · "
+                f"[bold red]{job_id} JOB FAILED[/bold red] · "
                 f"[bold]Details:[/bold] {details[:120]}"
             )
             return
@@ -664,8 +666,9 @@ class HistoryScreen(Screen):
             elapsed = self._elapsed_seconds(meta)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("running")
+            job_id = meta.get("job_id") or meta.get("dsub_job_id") or "?"
             result.update(
-                "[bold yellow]JOB RUNNING[/bold yellow] · "
+                f"[bold yellow]{job_id} JOB RUNNING[/bold yellow] · "
                 f"[bold]Donau state:[/bold] {state}\n"
                 f"[bold]Elapsed:[/bold] {runtime}"
             )

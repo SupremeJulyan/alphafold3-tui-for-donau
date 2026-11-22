@@ -6,13 +6,11 @@ from pathlib import Path
 from typing import Any, Dict
 
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import (
     Button,
     Checkbox,
-    Footer,
     Header,
     Input,
     Label,
@@ -34,11 +32,6 @@ def _is_path_flag(flag: FlagDef) -> bool:
 
 
 class AdvancedScreen(Screen):
-    BINDINGS = [
-        Binding("escape", "app.pop_screen", tr("Back")),
-        Binding("s", "save", tr("Save")),
-    ]
-
     CSS = """
     .section { margin-top: 1; text-style: bold; }
     .row { height: auto; margin-bottom: 1; }
@@ -99,10 +92,6 @@ class AdvancedScreen(Screen):
                     yield Input(value=self.job.dsub.queue, id="dsub_queue")
 
             yield Static(tr("run_alphafold arguments"), classes="section")
-            yield Static(
-                tr("Flag definitions are read from config/run_alphafold_flags.yaml."),
-                id="flag_help",
-            )
             hidden_flags = {
                 "model_dir",
                 "run_data_pipeline",
@@ -177,7 +166,6 @@ class AdvancedScreen(Screen):
             with Horizontal(classes="row"):
                 yield Button(tr("Save changes"), id="btn_save")
                 yield Button(tr("Discard"), id="btn_cancel")
-        yield Footer()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""
