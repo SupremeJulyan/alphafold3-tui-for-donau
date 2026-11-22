@@ -84,7 +84,6 @@ class PreviewScreen(Screen):
         with Horizontal(id="preview_actions"):
             with Horizontal(id="preview_nav"):
                 yield Button(tr("Cancel"), id="btn_back")
-                yield Button(tr("Dry-run"), id="btn_dry")
             yield Button(tr("Submit to Donau"), id="btn_submit")
 
     def on_mount(self) -> None:
@@ -189,36 +188,28 @@ class PreviewScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_back":
             self.app.pop_screen()
-        elif event.button.id == "btn_dry":
-            self.action_dry_run()
         elif event.button.id == "btn_submit":
             self.action_submit()
 
-    def action_dry_run(self) -> None:
-        self._do_submit(dry_run=True)
-
     def action_submit(self) -> None:
-        self._do_submit(dry_run=False)
-
-    def _do_submit(self, dry_run: bool) -> None:
         if not self._apply_submission_fields():
             return
         try:
             save_user_settings({"dsub": {"queue": self.job.dsub.queue}})
-            result = DsubSubmitter().submit(self.job, dry_run=dry_run)
+            result = DsubSubmitter().submit(self.job)
         except Exception as exc:
             self.query_one("#result", Static).update(f"Failed: {exc}")
             self.notify(str(exc), severity="error")
             return
         msg = (
-            f"{'Dry-run OK' if dry_run else ('Submitted' if result.ok else 'Submit failed')}\n"
+            f"{'Submitted' if result.ok else 'Submit failed'}\n"
             f"job_dir: {result.job_dir}\n"
             f"dsub_job_id: {result.dsub_job_id}\n"
             f"{result.message}"
         )
         self.query_one("#result", Static).update(msg)
         self.notify(msg.split("\n")[0], severity="information" if result.ok else "error")
-        if result.ok and not dry_run:
+        if result.ok:
             from af3_tui.screens.history import HistoryScreen
 
             self.app.pop_screen()
