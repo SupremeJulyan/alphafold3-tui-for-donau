@@ -119,10 +119,12 @@ class ComposeScreen(Screen):
     #editor { height: auto; width: 1fr; border: solid $accent; padding: 1; margin-top: 1; }
     #entity_fields { height: auto; }
     #type_field, #copies_field, #sequence_field { height: auto; }
-    #type_field, #copies_field { width: 1fr; }
+    #type_field { width: 1fr; }
+    #copies_field { width: 1fr; }
     #sequence_field { width: 3fr; min-height: 4; }
-    #ent_type, #ent_copies, #ent_sequence { width: 1fr; }
-    #ent_copies, #ent_sequence { height: 5; }
+    #ent_type, #ent_sequence { width: 1fr; }
+    #ent_copies { width: 1fr; height: 5; }
+    #ent_sequence { height: 5; }
     #sequence_error, #copies_error { height: auto; }
     #locked_hint { height: auto; }
     #ccd_version { height: auto; color: $text-muted; }
