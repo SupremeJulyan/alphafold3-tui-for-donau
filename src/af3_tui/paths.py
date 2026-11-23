@@ -20,10 +20,7 @@ def project_root() -> Path:
 
 
 def config_dir() -> Path:
-    """Return per-user configuration, falling back to bundled defaults in dev."""
-    user_config = Path.home() / ".af3_tui" / "config"
-    if (user_config / "app.yaml").is_file():
-        return user_config
+    """Return immutable system configuration bundled with the application."""
     return project_root() / "config"
 
 

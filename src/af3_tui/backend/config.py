@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
+import os
 from pathlib import Path
+import shutil
 from typing import Any, Dict
 
 import yaml
@@ -77,6 +80,52 @@ def user_flag_registry_path() -> Path:
     return Path.home() / ".af3_tui" / "config" / "run_alphafold_flags.yaml"
 
 
+def sync_system_config_once() -> bool:
+    """Refresh bundled config snapshots once per system-config version."""
+    source_dir = config_dir()
+    names = ("app.yaml", "job.yaml", "run_alphafold_flags.yaml", "ccd_codes.yaml", "modifications.yaml")
+    target_dir = Path.home() / ".af3_tui" / "config"
+    marker = target_dir / ".system-config-version"
+    try:
+        digest = hashlib.sha256()
+        for name in names:
+            digest.update(name.encode("utf-8"))
+            digest.update((source_dir / name).read_bytes())
+        version = digest.hexdigest()
+        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == version:
+            return False
+        target_dir.mkdir(parents=True, exist_ok=True)
+        user_settings_path().parent.mkdir(parents=True, exist_ok=True)
+        # Migrate user-editable values from pre-separation installs once.
+        if not user_settings_path().is_file() and (target_dir / "settings.yaml").is_file():
+            legacy = load_yaml(target_dir / "settings.yaml")
+            if "language" in legacy:
+                user_settings_path().write_text(yaml.safe_dump({"language": legacy["language"]}, sort_keys=False), encoding="utf-8")
+        if not user_job_settings_path().is_file() and (target_dir / "job.yaml").is_file():
+            legacy = load_yaml(target_dir / "job.yaml")
+            dsub = legacy.get("dsub") or {}
+            editable = {key: dsub[key] for key in ("name", "queue", "nprocs", "nnodes") if key in dsub}
+            if editable:
+                user_job_settings_path().write_text(yaml.safe_dump({"dsub": editable}, sort_keys=False), encoding="utf-8")
+        if not user_flag_registry_path().is_file() and (target_dir / "run_alphafold_flags.yaml").is_file():
+            legacy = load_yaml(target_dir / "run_alphafold_flags.yaml")
+            bundled = load_yaml(source_dir / "run_alphafold_flags.yaml")
+            bundled_defaults = {item.get("name"): item.get("default") for item in bundled.get("flags", [])}
+            changed = [{"name": item.get("name"), "default": item.get("default")} for item in legacy.get("flags", []) if isinstance(item, dict) and item.get("name") in bundled_defaults and item.get("default") != bundled_defaults[item.get("name")]]
+            if changed:
+                user_flag_registry_path().write_text(yaml.safe_dump({"flags": changed}, sort_keys=False), encoding="utf-8")
+        for name in names:
+            temporary = target_dir / (name + ".tmp")
+            shutil.copyfile(source_dir / name, temporary)
+            os.replace(temporary, target_dir / name)
+        temporary_marker = marker.with_name(marker.name + ".tmp")
+        temporary_marker.write_text(version + "\n", encoding="utf-8")
+        os.replace(temporary_marker, marker)
+    except OSError:
+        return False
+    return True
+
+
 def _merge_config(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     merged = dict(base)
     for key, value in override.items():
@@ -89,9 +138,9 @@ def _merge_config(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, A
 
 def _write_model_dir_flag(value: Any) -> None:
     target = user_flag_registry_path()
-    source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
-    registry = load_yaml(source)
-    bundled = load_yaml(project_root() / "config" / "run_alphafold_flags.yaml")
+    registry = load_yaml(config_dir() / "run_alphafold_flags.yaml")
+    if target.is_file():
+        registry = _merge_config(registry, load_yaml(target))
     bundled_model_flag = next(
         (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
         None,
@@ -128,9 +177,11 @@ def load_defaults() -> Dict[str, Any]:
     defaults = load_yaml(config_dir() / "app.yaml")
     defaults.pop("jobs_root", None)
 
-    for job_path in dict.fromkeys((config_dir() / "job.yaml", user_job_settings_path())):
-        if job_path.is_file():
-            defaults = _merge_config(defaults, load_yaml(job_path))
+    job_path = config_dir() / "job.yaml"
+    if job_path.is_file():
+        defaults = _merge_config(defaults, load_yaml(job_path))
+    if user_job_settings_path().is_file():
+        defaults = _merge_config(defaults, load_yaml(user_job_settings_path()))
 
     # model_dir is a run_alphafold flag, so its default lives with the flag registry.
     defaults.pop("model_dir", None)
@@ -143,11 +194,10 @@ def load_defaults() -> Dict[str, Any]:
                 defaults["model_dir"] = value
             break
 
-    for settings_path in dict.fromkeys((config_dir() / "settings.yaml", user_settings_path())):
-        if settings_path.is_file():
-            settings = load_yaml(settings_path)
-            if "language" in settings:
-                defaults["language"] = settings["language"]
+    if user_settings_path().is_file():
+        settings = load_yaml(user_settings_path())
+        if "language" in settings:
+            defaults["language"] = settings["language"]
     return defaults
 
 
@@ -156,8 +206,9 @@ def _write_flag_defaults(overrides: Dict[str, Any]) -> None:
         return
     _validate_flag_paths(overrides)
     target = user_flag_registry_path()
-    source = target if target.is_file() else config_dir() / "run_alphafold_flags.yaml"
-    registry = load_yaml(source)
+    registry = load_yaml(config_dir() / "run_alphafold_flags.yaml")
+    if target.is_file():
+        registry = _merge_config(registry, load_yaml(target))
     by_name = {item.get("name"): item for item in registry.get("flags", []) if isinstance(item, dict)}
     for name, value in overrides.items():
         if name in by_name and name != "model_dir":

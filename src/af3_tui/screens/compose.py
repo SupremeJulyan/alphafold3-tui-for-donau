@@ -1249,6 +1249,9 @@ class ComposeScreen(Screen):
         self._reset_editor()
 
     def action_clear_entities(self) -> None:
+        if self._draft_save_timer is not None:
+            self._draft_save_timer.stop()
+            self._draft_save_timer = None
         self.job.entities.clear()
         self._selected = None
         self._adding_new_entity = False
@@ -1257,6 +1260,11 @@ class ComposeScreen(Screen):
         self.query_one("#ent_type", Select).value = EntityType.PROTEIN
         self._reset_editor()
         self._refresh_validation()
+        try:
+            root = Path(self.job.jobs_root).expanduser() if self.job.jobs_root else None
+            JobStore(root=root).clear_current_draft()
+        except OSError as exc:
+            self.notify(f"Could not clear saved draft: {exc}", severity="warning")
         self.notify("Cleared entities")
 
     def action_preview(self) -> None:

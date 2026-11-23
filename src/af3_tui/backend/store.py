@@ -121,6 +121,10 @@ class JobStore:
         )
         return job_dir
 
+    def clear_current_draft(self) -> None:
+        """Remove the automatically saved composer draft."""
+        (self.current_draft_dir / "meta.json").unlink(missing_ok=True)
+
     def load_current_draft(self) -> Optional[JobSpec]:
         """Load the hidden composer draft, or return None when it is unavailable."""
         try:

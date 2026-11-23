@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from textual.app import App
 
+from af3_tui.backend.config import sync_system_config_once
 from af3_tui.backend.store import JobStore
 from af3_tui.screens.compose import ComposeScreen
 from af3_tui.state import new_job_spec
@@ -26,6 +27,7 @@ class Af3TuiApp(App[None]):
     """
 
     def __init__(self) -> None:
+        sync_system_config_once()
         super().__init__()
         self.job = JobStore().load_current_draft() or new_job_spec()
 

@@ -1,24 +1,19 @@
 #!/bin/bash
 #DSUB -n {{ dsub_name }}
 #DSUB -q {{ dsub_queue }}
-#DSUB -N {{ dsub_nprocs }}
+#DSUB -rpn {{ dsub_nprocs }}
 #DSUB -nn {{ dsub_nnodes }}
 #DSUB -o {{ dsub_stdout }}
 #DSUB -e {{ dsub_stderr }}
 
 JSON_PATH="{{ json_path }}"
 OUTPUT_DIR="{{ output_dir }}"
-MODEL_DIR="{{ model_dir }}"
-TMP_BASE="{{ tmp_base }}"
-AF3_EXEC="{{ af3_exec }}"
+AF3_EXEC={{ af3_exec }}
 
 module use {{ module_use }}
 module load {{ module_load }}
 
-# PyInstaller unpack dir — avoid filling /tmp
-export TMPDIR="${TMP_BASE}"
-mkdir -p "${OUTPUT_DIR}" "${TMP_BASE}"
-
+mkdir -p "${OUTPUT_DIR}"
 ulimit -s unlimited
 ulimit -l unlimited
 
@@ -26,3 +21,4 @@ ulimit -l unlimited
 time -p ${AF3_EXEC} \
 {{ cli_args_block }}
 } 2>&1
+
