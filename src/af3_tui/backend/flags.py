@@ -81,6 +81,8 @@ class FlagRegistry:
                     values.pop(k, None)
                 else:
                     values[k] = v
+        if not run_data_pipeline:
+            values.pop("db_dir", None)
         return values
 
     def to_argv(self, values: Dict[str, Any]) -> List[str]:
