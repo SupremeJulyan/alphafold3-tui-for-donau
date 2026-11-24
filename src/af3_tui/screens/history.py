@@ -868,6 +868,19 @@ class HistoryScreen(Screen):
             self.notify("Compose screen is not open", severity="warning")
             return
         cloned = JobSpec.model_validate(spec_data)
+        if not cloned.model_seeds:
+            json_path = (meta.get("paths") or {}).get("json")
+            if json_path:
+                try:
+                    with Path(json_path).open("r", encoding="utf-8") as stream:
+                        input_data = json.load(stream)
+                    seeds = input_data.get("modelSeeds")
+                    if isinstance(seeds, list) and all(
+                        isinstance(seed, int) and not isinstance(seed, bool) for seed in seeds
+                    ):
+                        cloned.model_seeds = seeds
+                except (OSError, json.JSONDecodeError):
+                    pass
         compose.load_spec(cloned)
         self.notify(f"Cloned {cloned.name} into Compose")
         while self.app.screen is not compose:
