@@ -34,7 +34,9 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
     """Serialize JobSpec to alphafold3 input dict (no MSA unless provided)."""
     if not spec.entities:
         raise ValueError("Job has no entities")
-    spec.ensure_seed()
+    model_seeds = list(spec.model_seeds)
+    if not model_seeds:
+        model_seeds = [random.randint(1, 2**31 - 1)]
 
     sequences: List[Dict[str, Any]] = []
     id_iter = iter(chain_ids(sum(e.copies for e in spec.entities) + 8))
@@ -120,7 +122,7 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
         version = max(version, 2)
     return {
         "name": spec.name,
-        "modelSeeds": list(spec.model_seeds),
+        "modelSeeds": model_seeds,
         "sequences": sequences,
         "dialect": spec.dialect,
         "version": version,
