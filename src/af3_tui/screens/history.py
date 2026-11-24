@@ -194,7 +194,7 @@ class HistoryScreen(Screen):
     def on_mount(self) -> None:
         self.action_refresh()
         self._sync_donau_statuses()
-        self.set_interval(15, self._sync_donau_statuses)
+        self.set_interval(5, self._sync_donau_statuses)
         self.set_interval(1, self._update_elapsed_rows)
         self.set_interval(5, self._refresh_selected_detail)
 
