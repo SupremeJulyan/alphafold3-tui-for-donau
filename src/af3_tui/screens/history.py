@@ -285,9 +285,20 @@ class HistoryScreen(Screen):
         start = self._page * self._page_size
         self._metas = self._filtered[start : start + self._page_size]
         lv = self.query_one("#job_list", ListView)
-        lv.clear()
-        for meta in self._metas:
-            lv.append(ListItem(Label(self._row_label(meta))))
+        existing_ids = [
+            str(meta.get("job_id", "")) for meta in getattr(self, "_rendered_metas", [])
+        ]
+        current_ids = [str(meta.get("job_id", "")) for meta in self._metas]
+        if existing_ids != current_ids:
+            lv.clear()
+            for meta in self._metas:
+                lv.append(ListItem(Label(self._row_label(meta))))
+            self._rendered_metas = list(self._metas)
+        else:
+            for item, meta in zip(lv.children, self._metas):
+                label = next(iter(item.query(Label)), None)
+                if label is not None:
+                    label.update(self._row_label(meta))
         shown_start = start + 1 if self._filtered else 0
         shown_end = min(start + len(self._metas), len(self._filtered))
         self.query_one("#page_info", Static).update(
