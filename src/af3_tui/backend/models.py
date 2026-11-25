@@ -209,7 +209,6 @@ class JobSpec(BaseModel):
     entities: List[EntitySpec] = Field(default_factory=list)
     model_seeds: List[int] = Field(default_factory=list)
     jobs_root: Optional[str] = None
-    run_data_pipeline: Optional[bool] = None
     run_inference: bool = True
     # Extra flag overrides keyed by flag name (see run_alphafold_flags.yaml)
     flag_overrides: Dict[str, Any] = Field(default_factory=dict)
@@ -232,18 +231,10 @@ class JobSpec(BaseModel):
             and bool(entity.sequence)
             and (
                 entity.entity_type != EntityType.PROTEIN
-                or entity.templates is None
+                or not entity.templates
             )
             for entity in self.entities
         )
-
-    @property
-    def effective_run_data_pipeline(self) -> bool:
-        if self.has_custom_msa():
-            return False
-        if self.run_data_pipeline is not None:
-            return self.run_data_pipeline
-        return self.inferred_run_data_pipeline
 
     def ensure_seed(self) -> None:
         if not self.model_seeds:
@@ -256,7 +247,7 @@ class JobSpec(BaseModel):
 
     def has_custom_msa(self) -> bool:
         return any(
-            e.unpaired_msa is not None or e.paired_msa is not None
+            bool(e.unpaired_msa) or bool(e.paired_msa)
             for e in self.entities
         )
 

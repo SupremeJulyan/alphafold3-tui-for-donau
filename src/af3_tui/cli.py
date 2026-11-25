@@ -40,8 +40,6 @@ def _job_from_args(args: argparse.Namespace) -> JobSpec:
         job.entities.append(
             EntitySpec(entity_type=EntityType.ION, ccd_code=args.ion, copies=1)
         )
-    if args.no_pipeline:
-        job.run_data_pipeline = False
     if args.seed is not None:
         job.model_seeds = [args.seed]
     return job
@@ -59,7 +57,6 @@ def main(argv: list[str] | None = None) -> int:
     p_dry.add_argument("--ligand", help="Ligand CCD code")
     p_dry.add_argument("--ion", help="Ion CCD code")
     p_dry.add_argument("--seed", type=int)
-    p_dry.add_argument("--no-pipeline", action="store_true")
 
     p_show = sub.add_parser("show-json", help="Print alphafold3 JSON")
     p_show.add_argument("--json", help="Import AF3/Server JSON")
@@ -69,7 +66,6 @@ def main(argv: list[str] | None = None) -> int:
     p_show.add_argument("--ligand")
     p_show.add_argument("--ion")
     p_show.add_argument("--seed", type=int)
-    p_show.add_argument("--no-pipeline", action="store_true")
 
     p_script = sub.add_parser("show-script", help="Print job_run.sh")
     p_script.add_argument("--json")
@@ -79,7 +75,6 @@ def main(argv: list[str] | None = None) -> int:
     p_script.add_argument("--ligand")
     p_script.add_argument("--ion")
     p_script.add_argument("--seed", type=int)
-    p_script.add_argument("--no-pipeline", action="store_true")
 
     args = parser.parse_args(argv)
     job = _job_from_args(args)

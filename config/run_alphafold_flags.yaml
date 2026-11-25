@@ -52,13 +52,6 @@ flags:
     ui_visible: false
     help: Fixed CPU device string for this binary build
 
-  - name: run_data_pipeline
-    type: bool
-    default: null
-    group: pipeline
-    ui_visible: true
-    help: Run MSA / template data pipeline
-
   - name: run_inference
     type: bool
     default: true

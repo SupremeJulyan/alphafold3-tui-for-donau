@@ -57,21 +57,28 @@ class BulkSubmitConfirmScreen(ModalScreen[bool]):
     #bulk_confirm_actions Button { margin-left: 1; }
     """
 
-    def __init__(self, count: int) -> None:
+    def __init__(self, count: int, *, split_seeds: bool = False) -> None:
         super().__init__()
         self.count = count
+        self.split_seeds = split_seeds
 
     def compose(self):
         noun = "job" if self.count == 1 else "jobs"
         with Vertical(id="bulk_confirm"):
             yield Label(
-                f"Submit {self.count} imported {noun} to Donau?",
+                tr("Split by seed and submit {count} jobs to Donau?", count=self.count)
+                if self.split_seeds
+                else f"Submit {self.count} imported {noun} to Donau?",
                 id="bulk_confirm_message",
             )
             with Horizontal(id="bulk_confirm_actions"):
-                yield Button("Cancel", id="btn_bulk_cancel")
                 yield Button(
-                    f"Submit {self.count} {noun}", id="btn_bulk_submit"
+                    tr("Keep first seed") if self.split_seeds else "Cancel",
+                    id="btn_bulk_cancel",
+                )
+                yield Button(
+                    tr("Split and submit") if self.split_seeds else f"Submit {self.count} {noun}",
+                    id="btn_bulk_submit",
                 )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -310,7 +317,6 @@ class ComposeScreen(Screen):
         self.job.name = spec.name
         self.job.entities = [entity.model_copy(deep=True) for entity in spec.entities]
         self.job.model_seeds = list(spec.model_seeds)
-        self.job.run_data_pipeline = spec.run_data_pipeline
         self.job.run_inference = spec.run_inference
         self.job.flag_overrides = dict(spec.flag_overrides)
         self.job.dsub = spec.dsub.model_copy(deep=True)
@@ -779,6 +785,53 @@ class ComposeScreen(Screen):
         if confirmed:
             self._submit_imported_jobs()
 
+    def _finish_import(self, imported: list[JobSpec], split: bool) -> None:
+        if split:
+            jobs = []
+            for job in imported:
+                if len(job.model_seeds) <= 1:
+                    jobs.append(job)
+                    continue
+                for index, seed in enumerate(job.model_seeds, start=1):
+                    clone = job.model_copy(deep=True)
+                    suffix = f"_seed_{index}"
+                    clone.name = job.name[:120 - len(suffix)] + suffix
+                    clone.model_seeds = [seed]
+                    jobs.append(clone)
+            self._import_jobs = jobs
+            self._submit_imported_jobs()
+            return
+
+        for job in imported:
+            job.model_seeds = job.model_seeds[:1]
+        self.load_spec(imported[0])
+        additional = imported[1:]
+        saved_additional = 0
+        if additional:
+            try:
+                root = (
+                    Path(self.job.jobs_root).expanduser()
+                    if self.job.jobs_root
+                    else None
+                )
+                store = JobStore(root=root)
+                for job in additional:
+                    store.save_draft(job)
+                    saved_additional += 1
+            except OSError as exc:
+                self.notify(
+                    f"Loaded {imported[0].name}; could not save all additional jobs: {exc}",
+                    severity="warning",
+                )
+        self._close_import_form()
+        if additional:
+            self.notify(
+                f"Loaded {imported[0].name} in the editor; saved "
+                f"{saved_additional} additional job(s) as drafts"
+            )
+        else:
+            self.notify(f"Loaded {imported[0].name} in the editor")
+
     def _submit_imported_jobs(self) -> None:
         if not self._import_jobs:
             self._set_import_status("No jobs to process", 0)
@@ -952,33 +1005,15 @@ class ComposeScreen(Screen):
         elif bid == "btn_import_confirm":
             if self._parse_import():
                 imported = list(self._import_jobs)
-                self.load_spec(imported[0])
-                additional = imported[1:]
-                saved_additional = 0
-                if additional:
-                    try:
-                        root = (
-                            Path(self.job.jobs_root).expanduser()
-                            if self.job.jobs_root
-                            else None
-                        )
-                        store = JobStore(root=root)
-                        for job in additional:
-                            store.save_draft(job)
-                            saved_additional += 1
-                    except OSError as exc:
-                        self.notify(
-                            f"Loaded {imported[0].name}; could not save all additional jobs: {exc}",
-                            severity="warning",
-                        )
-                self._close_import_form()
-                if additional:
-                    self.notify(
-                        f"Loaded {imported[0].name} in the editor; saved "
-                        f"{saved_additional} additional job(s) as drafts"
+                if any(len(job.model_seeds) > 1 for job in imported):
+                    count = sum(max(1, len(job.model_seeds)) for job in imported)
+                    self.app.push_screen(
+                        BulkSubmitConfirmScreen(count, split_seeds=True),
+                        lambda split: self._finish_import(imported, split),
                     )
                 else:
-                    self.notify(f"Loaded {imported[0].name} in the editor")
+                    self._finish_import(imported, False)
+
         elif bid == "btn_import_cancel":
             self._close_import_form()
         elif bid == "btn_save_draft":

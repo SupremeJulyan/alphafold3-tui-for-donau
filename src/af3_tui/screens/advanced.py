@@ -97,7 +97,6 @@ class AdvancedScreen(Screen):
             yield Static(tr("run_alphafold arguments"), classes="section")
             hidden_flags = {
                 "model_dir",
-                "run_data_pipeline",
                 "run_inference",
                 "json_path",
                 "output_dir",
@@ -233,7 +232,6 @@ class AdvancedScreen(Screen):
 
     def _apply(self) -> None:
         # Pipeline execution is inferred from entity/MSA/template settings.
-        self.job.run_data_pipeline = None
         self.job.run_inference = True
         self.job.jobs_root = None
         md = self.query_one("#model_dir", Input).value.strip()
@@ -247,7 +245,6 @@ class AdvancedScreen(Screen):
         for fd in self.registry.visible_flags():
             if fd.name in {
                 "model_dir",
-                "run_data_pipeline",
                 "run_inference",
                 "json_path",
                 "output_dir",
@@ -276,7 +273,6 @@ class AdvancedScreen(Screen):
                     overrides[fd.name] = [item.strip() for item in raw.split(",") if item.strip()]
                 else:
                     overrides[fd.name] = raw
-        overrides.pop("run_inference", None)
         overrides.pop("run_data_pipeline", None)
         overrides.pop("cpu_device", None)
         overrides.pop("gpu_device", None)

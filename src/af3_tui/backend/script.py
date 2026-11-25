@@ -42,12 +42,12 @@ def build_cli_args(
         json_path=json_path,
         output_dir=output_dir,
         model_dir=model_dir,
-        run_data_pipeline=spec.effective_run_data_pipeline,
+        run_data_pipeline=spec.inferred_run_data_pipeline,
         run_inference=spec.run_inference,
         overrides={
             name: value
             for name, value in spec.flag_overrides.items()
-            if name not in {"run_data_pipeline", "use_cpu", "gpu_device", "flash_attention_implementation"}
+            if name not in {"use_cpu", "gpu_device", "flash_attention_implementation"}
         },
     )
     # CPU-only mode is enforced here so stale user/job settings cannot disable it.

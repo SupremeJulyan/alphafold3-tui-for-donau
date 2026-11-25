@@ -18,7 +18,7 @@ from af3_tui.backend.models import EntityType, JobSpec
 from af3_tui.backend.store import JobStore
 from af3_tui.i18n import tr
 
-SEED_MIN = 1
+SEED_MIN = 0
 SEED_MAX = 2147478647
 
 _TYPE_LABELS = {
@@ -40,7 +40,8 @@ class PreviewScreen(Screen):
     .form-row Input { width: 1fr; }
     #name_hint, #seed_hint { height: auto; color: $text-muted; padding-left: 28; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
-    #quota { height: auto; text-style: bold; margin-bottom: 1; }
+    #pipeline_mode, #quota { height: auto; text-style: bold; }
+    #quota { margin-bottom: 1; }
     #result { height: auto; }
     #preview_actions { height: auto; padding: 1 4; border-top: solid $primary; }
     #preview_nav { height: auto; width: 1fr; }
@@ -55,7 +56,7 @@ class PreviewScreen(Screen):
             job.name = datetime.now().strftime("%Y-%m-%d_%H:%M")
 
     def compose(self) -> ComposeResult:
-        seeds = ",".join(str(seed) for seed in self.job.model_seeds)
+        seeds = str(self.job.model_seeds[0]) if self.job.model_seeds else ""
         seed_auto = not self.job.model_seeds
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
@@ -74,11 +75,23 @@ class PreviewScreen(Screen):
                 yield Switch(value=seed_auto, id="seed_auto")
                 yield Label(tr("Automatic"))
             yield Static(
-                tr("Seed range: {minimum}–{maximum}.", minimum=SEED_MIN, maximum=SEED_MAX),
+                tr(
+                    "Seed range: {minimum}–{maximum}.",
+                    minimum=SEED_MIN,
+                    maximum=SEED_MAX,
+                ),
                 id="seed_hint",
             )
             yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
+            yield Static(
+                tr(
+                    "Data pipeline: Run"
+                    if self.job.inferred_run_data_pipeline
+                    else "Data pipeline: Skip"
+                ),
+                id="pipeline_mode",
+            )
             yield Static(id="quota")
             yield Static(id="result")
         with Horizontal(id="preview_actions"):
@@ -166,10 +179,10 @@ class PreviewScreen(Screen):
         else:
             raw_seeds = self.query_one("#model_seed", Input).value.strip()
             try:
-                seeds = [int(value.strip()) for value in raw_seeds.split(",") if value.strip()]
+                seeds = [int(raw_seeds)]
             except ValueError:
                 self.notify(
-                    tr("Model seed must be an integer or comma-separated integers"),
+                    tr("Model seed must be a single integer"),
                     severity="error",
                 )
                 return False

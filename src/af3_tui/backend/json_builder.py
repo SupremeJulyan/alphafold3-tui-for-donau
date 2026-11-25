@@ -260,7 +260,6 @@ def import_server_job(data: Union[Dict[str, Any], List[Any]]) -> JobSpec:
         name=name,
         entities=entities,
         model_seeds=seeds,
-        run_data_pipeline=None,
         dialect="alphafold3",
         version=1,
     )
@@ -546,7 +545,6 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
         name=str(data.get("name") or "imported"),
         entities=entities,
         model_seeds=seeds,
-        run_data_pipeline=None,
         dialect=str(data.get("dialect") or "alphafold3"),
         version=int(data.get("version") or 1),
     )
