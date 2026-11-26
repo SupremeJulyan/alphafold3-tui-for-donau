@@ -145,6 +145,7 @@ _ZH = {
     "Seed": "随机种子",
     "Automatic": "自动",
     "Input summary": "输入概览",
+    "Sharded search": "分片搜索",
     "Data pipeline: Run": "数据管线：运行",
     "Data pipeline: Skip": "数据管线：跳过",
     "Remaining jobs: Unlimited": "剩余额度：不限",

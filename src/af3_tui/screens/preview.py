@@ -58,6 +58,7 @@ class PreviewScreen(Screen):
     def compose(self) -> ComposeResult:
         seeds = str(self.job.model_seeds[0]) if self.job.model_seeds else ""
         seed_auto = not self.job.model_seeds
+        sharding_available = self.job.can_use_sharded_search
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Job name"))
@@ -88,10 +89,18 @@ class PreviewScreen(Screen):
                 tr(
                     "Data pipeline: Run"
                     if self.job.inferred_run_data_pipeline
+                    or (self.job.use_sharded_search and sharding_available)
                     else "Data pipeline: Skip"
                 ),
                 id="pipeline_mode",
             )
+            with Horizontal(classes="form-row"):
+                yield Label(tr("Sharded search"))
+                yield Switch(
+                    value=self.job.use_sharded_search and sharding_available,
+                    disabled=not sharding_available,
+                    id="sharded_search",
+                )
             yield Static(id="quota")
             yield Static(id="result")
         with Horizontal(id="preview_actions"):
@@ -154,6 +163,12 @@ class PreviewScreen(Screen):
             self._refresh_submit_state()
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
+        if event.switch.id == "sharded_search":
+            enabled = self.job.inferred_run_data_pipeline or event.value
+            self.query_one("#pipeline_mode", Static).update(
+                tr("Data pipeline: Run" if enabled else "Data pipeline: Skip")
+            )
+            return
         if event.switch.id != "seed_auto":
             return
         seed_input = self.query_one("#model_seed", Input)
@@ -195,6 +210,10 @@ class PreviewScreen(Screen):
 
         self.job.name = JobSpec(name=name).name
         self.job.model_seeds = seeds
+        self.job.use_sharded_search = (
+            self.job.can_use_sharded_search
+            and self.query_one("#sharded_search", Switch).value
+        )
         self.job.dsub.queue = queue
         return True
 

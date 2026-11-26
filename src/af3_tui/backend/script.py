@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from shlex import quote
 from typing import Any, Dict, List, Mapping, Optional
 
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.models import JobSpec
-from af3_tui.paths import templates_dir
+from af3_tui.paths import project_root, templates_dir
 
 
 def _render_simple(template: str, ctx: Mapping[str, Any]) -> str:
@@ -42,12 +43,12 @@ def build_cli_args(
         json_path=json_path,
         output_dir=output_dir,
         model_dir=model_dir,
-        run_data_pipeline=spec.inferred_run_data_pipeline,
+        run_data_pipeline=spec.inferred_run_data_pipeline or spec.use_sharded_search,
         run_inference=spec.run_inference,
         overrides={
             name: value
             for name, value in spec.flag_overrides.items()
-            if name not in {"use_cpu", "gpu_device", "flash_attention_implementation"}
+            if name not in {"run_data_pipeline", "use_cpu", "gpu_device", "flash_attention_implementation"}
         },
     )
     # CPU-only mode is enforced here so stale user/job settings cannot disable it.
@@ -80,11 +81,42 @@ def render_job_run_sh(
         registry=registry,
     )
 
+    prepare_msa = ""
+    if spec.use_sharded_search:
+        if not spec.can_use_sharded_search:
+            raise ValueError("No protein chains with automatic MSA search")
+        db_dirs = [
+            arg.partition("=")[2] for arg in cli_args if arg.startswith("--db_dir=")
+        ]
+        if not db_dirs:
+            raise ValueError("Sharded search requires database directories")
+        source_json = Path(json_path)
+        prepared_json = str(source_json.parent / "sharded" / source_json.name)
+        shards = project_root() / "resources/public_databases_shards"
+        command = [
+            "python3", str(templates_dir() / "prepare_sharded_msa.py"),
+            "--input", json_path, "--output", prepared_json,
+            "--shards", str(shards), "--cpus", "576",
+        ]
+        for db_dir in db_dirs:
+            command.extend(["--db-dir", db_dir])
+        prepare_msa = " ".join(quote(part) for part in command) + " || exit $?"
+        cli_args = [
+            arg for arg in cli_args
+            if not arg.startswith(("--json_path=", "--db_dir="))
+        ]
+        cli_args.extend([
+            quote(f"--json_path={prepared_json}"),
+            quote(f"--db_dir={','.join(db_dirs)}"),
+        ])
+
     ctx: Dict[str, Any] = {
+        "prepare_msa": prepare_msa,
         "dsub_name": dsub.name,
         "dsub_queue": dsub.queue,
-        "dsub_nprocs": dsub.nprocs,
-        "dsub_nnodes": dsub.nnodes,
+        "dsub_nprocs": 576 if spec.use_sharded_search else dsub.nprocs,
+        "dsub_nnodes": 1 if spec.use_sharded_search else dsub.nnodes,
+        "dsub_exclusive": "#DSUB -x job\n" if spec.use_sharded_search else "",
         "dsub_stdout": dsub.stdout,
         "dsub_stderr": dsub.stderr,
         "json_path": json_path,

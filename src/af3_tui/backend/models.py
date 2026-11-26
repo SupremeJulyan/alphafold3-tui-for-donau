@@ -210,6 +210,20 @@ class JobSpec(BaseModel):
     model_seeds: List[int] = Field(default_factory=list)
     jobs_root: Optional[str] = None
     run_inference: bool = True
+    use_sharded_search: bool = False
+
+    @property
+    def can_use_sharded_search(self) -> bool:
+        return any(
+            entity.entity_type == EntityType.PROTEIN
+            and bool(entity.sequence)
+            and all(value is None for value in (
+                entity.unpaired_msa, entity.paired_msa,
+                entity.unpaired_msa_path, entity.paired_msa_path,
+            ))
+            for entity in self.entities
+        )
+
     # Extra flag overrides keyed by flag name (see run_alphafold_flags.yaml)
     flag_overrides: Dict[str, Any] = Field(default_factory=dict)
     dsub: DsubResources = Field(default_factory=DsubResources)

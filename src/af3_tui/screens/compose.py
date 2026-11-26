@@ -318,6 +318,7 @@ class ComposeScreen(Screen):
         self.job.entities = [entity.model_copy(deep=True) for entity in spec.entities]
         self.job.model_seeds = list(spec.model_seeds)
         self.job.run_inference = spec.run_inference
+        self.job.use_sharded_search = spec.use_sharded_search
         self.job.flag_overrides = dict(spec.flag_overrides)
         self.job.dsub = spec.dsub.model_copy(deep=True)
         self.job.model_dir = spec.model_dir
