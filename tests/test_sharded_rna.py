@@ -1,6 +1,8 @@
 """Exercise the RNA-only job and sharded MSA preparation."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
@@ -62,7 +64,10 @@ def test_rna_shards_merge_hits(tmp_path, monkeypatch, capsys):
     query = tmp_path / "query.fa"
     query.write_text(f">query\n{QUERY}\n")
     directories = {name: module["find_shards"]([shard_root], name) for name in sharded_databases}
-    args = SimpleNamespace(sharded_databases=directories, cpus=9)
+    numa_cpus = module["read_numa_cpu_groups"](os.sched_getaffinity(0))
+    if sum(map(len, numa_cpus)) < 4:
+        pytest.skip("Four CPUs are required for the two-shard search")
+    args = SimpleNamespace(sharded_databases=directories, cpus=9, numa_cpus=numa_cpus)
     config = SimpleNamespace(binary_path=shutil.which("nhmmer"), n_cpu=2,
                              e_value=0.001, max_sequences=10000)
     namespace = module["search_rna_database"].__globals__
@@ -74,11 +79,12 @@ def test_rna_shards_merge_hits(tmp_path, monkeypatch, capsys):
         return run(command, **kwargs)
 
     monkeypatch.setattr(namespace["subprocess"], "run", record_command)
-    for index, name in enumerate(sharded_databases):
-        hits = module["search_rna_database"](args, config, query, QUERY, tmp_path, name)
-        assert {hit[2].split("/")[0] for hit in hits} == {
-            f"shard_{index}_0", f"shard_{index}_1",
-        }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for index, name in enumerate(sharded_databases):
+            hits = module["search_rna_database"](args, config, query, QUERY, tmp_path, name, pool)
+            assert {hit[2].split("/")[0] for hit in hits} == {
+                f"shard_{index}_0", f"shard_{index}_1",
+            }
     assert len(calls) == 4
     assert all(float(call[call.index("-Z") + 1]) == 2 * len(QUERY) / 1e6 for call in calls)
     assert capsys.readouterr().out.count("(2 shards") == 2

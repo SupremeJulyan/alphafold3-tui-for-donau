@@ -1,11 +1,12 @@
 """Prepare AF3 input with MSAs and PDB templates, optionally using FASTA shards."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date
 from functools import lru_cache
 from heapq import merge
-from itertools import islice
+from itertools import chain, islice
 import json
 import os
 import re
@@ -35,7 +36,7 @@ DATABASES = {
 
 
 
-def search(config, query, database, output, cpus, z):
+def search(config, query, database, output, cpus, z, cpu_set):
     from alphafold3.data import parsers
 
     table = output.with_suffix(".tbl")
@@ -46,7 +47,7 @@ def search(config, query, database, output, cpus, z):
         "--F1", "5e-4", "--F2", "5e-5", "--F3", "5e-7",
         "-Z", str(z), "--domZ", str(z),
     ]
-    subprocess.run([*command, str(query), str(database)], check=True)
+    run_hmmer([*command, str(query), str(database)], cpu_set)
     if not output.exists():
         return []
     scores = {}
@@ -99,7 +100,58 @@ def shard_threads(count, requested, available):
     return min(requested, MAX_SHARD_THREADS, budget // count)
 
 
-def search_database(args, config, query, work, name):
+def read_numa_cpu_groups(available, root=Path("/sys/devices/system/node")):
+    remaining = set(available)
+    groups = []
+    paths = sorted(root.glob("node[0-9]*/cpulist"), key=lambda path: int(path.parent.name[4:]))
+    for path in paths:
+        cpus = set()
+        for entry in path.read_text(encoding="ascii").strip().split(","):
+            if entry:
+                first, _, last = entry.partition("-")
+                cpus.update(range(int(first), int(last or first) + 1))
+        local = remaining & cpus
+        if local:
+            groups.append(sorted(local))
+            remaining.difference_update(local)
+    if remaining:
+        groups.append(sorted(remaining))
+    return groups
+
+
+def allocate_shard_cpus(groups, workers, threads):
+    nodes = [deque(cpus) for cpus in groups]
+    assignments = []
+    while len(assignments) < workers:
+        eligible = [node for node in nodes if len(node) >= threads]
+        if not eligible:
+            break
+        count = min(len(eligible), workers - len(assignments))
+        for index in range(count):
+            node = eligible[index * len(eligible) // count]
+            assignments.append(tuple(node.popleft() for _ in range(threads)))
+
+    # Use leftover CPUs together when node sizes cannot fit all complete groups.
+    remaining = iter(chain.from_iterable(nodes))
+    while len(assignments) < workers:
+        cpus = tuple(islice(remaining, threads))
+        if len(cpus) != threads:
+            raise ValueError("Not enough CPUs in the NUMA allocation for all shards")
+        assignments.append(cpus)
+    return assignments
+
+
+def run_hmmer(command, cpu_set):
+    previous = os.sched_getaffinity(0)
+    env = {**os.environ, "HMMER_AFFINITY": ",".join(map(str, sorted(cpu_set)))}
+    os.sched_setaffinity(0, cpu_set)
+    try:
+        subprocess.run(command, check=True, env=env)
+    finally:
+        os.sched_setaffinity(0, previous)
+
+
+def search_database(args, config, query, work, name, pool):
     print(f"Preparing MSA from {name}", flush=True)
     directory = args.sharded_databases[name]
     manifest, parts = read_shards(directory, name)
@@ -108,19 +160,21 @@ def search_database(args, config, query, work, name):
         raise ValueError(f"Invalid shard manifest in {directory}")
     workers = len(parts)
     threads = shard_threads(workers, config.n_cpu, args.cpus)
+    cpu_sets = allocate_shard_cpus(args.numa_cpus, workers, threads)
     print(f"Jackhmmer: {workers} concurrent processes, {threads} worker threads each", flush=True)
     started = perf_counter()
     status = "failed"
     try:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(search, config, query, part, work / f"{part.name}.sto", threads, z)
-                for part in parts
-            ]
-            hits = list(islice(
-                merge(*(future.result() for future in futures), key=lambda hit: hit[:3]),
-                config.max_sequences - 1,
-            ))
+        futures = [
+            pool.submit(search, config, query, part, work / f"{part.name}.sto", threads, z, cpu_set)
+            for part, cpu_set in zip(parts, cpu_sets)
+        ]
+        # Let every shard finish before an error can close the query's temp directory.
+        wait(futures)
+        hits = list(islice(
+            merge(*(future.result() for future in futures), key=lambda hit: hit[:3]),
+            config.max_sequences - 1,
+        ))
         status = "completed"
         return hits
     finally:
@@ -128,6 +182,7 @@ def search_database(args, config, query, work, name):
         print(f"Sharded search {status}: {name} ({workers} shards) in {elapsed:.2f}s", flush=True)
 
 
+@lru_cache(maxsize=None)
 def count_nucleotides(path):
     """Count FASTA residues without counting headers or line wrapping."""
     headers = re.compile(rb"\n>[^\n]*")
@@ -139,13 +194,7 @@ def count_nucleotides(path):
     return total
 
 
-@lru_cache(maxsize=None)
-def rna_database_size(parts, workers):
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return sum(pool.map(count_nucleotides, parts))
-
-
-def rna_hits(config, query, sequence, database, work, cpus, megabases):
+def rna_hits(config, query, sequence, database, work, cpus, megabases, cpu_set):
     output = work / f"{database.name}.sto"
     table = output.with_suffix(".tbl")
     command = [
@@ -154,7 +203,7 @@ def rna_hits(config, query, sequence, database, work, cpus, megabases):
         "-A", str(output), "--tblout", str(table),
     ]
     command.extend(["-Z", str(megabases)])
-    subprocess.run([*command, str(query), str(database)], check=True)
+    run_hmmer([*command, str(query), str(database)], cpu_set)
     if not output.exists():
         return []
 
@@ -181,23 +230,26 @@ def rna_hits(config, query, sequence, database, work, cpus, megabases):
     return hits[:config.max_sequences - 1]
 
 
-def search_rna_database(args, config, query, sequence, work, name):
+def search_rna_database(args, config, query, sequence, work, name, pool):
     directory = args.sharded_databases[name]
     manifest, parts = read_shards(directory, name)
     workers = len(parts)
     threads = shard_threads(workers, config.n_cpu, args.cpus)
+    cpu_sets = allocate_shard_cpus(args.numa_cpus, workers, threads)
     bases = manifest.get("nucleotide_count")
     if bases is None:
-        bases = rna_database_size(tuple(parts), workers)
+        counts = [pool.submit(count_nucleotides, part) for part in parts]
+        wait(counts)
+        bases = sum(count.result() for count in counts)
     if bases <= 0:
         raise ValueError(f"Invalid nucleotide count in {directory}")
     print(f"Preparing RNA MSA from {name} ({workers} shards, {threads} worker threads each)", flush=True)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        jobs = [
-            pool.submit(rna_hits, config, query, sequence, part, work, threads, bases / 1e6)
-            for part in parts
-        ]
-        return list(islice(merge(*(job.result() for job in jobs)), config.max_sequences - 1))
+    jobs = [
+        pool.submit(rna_hits, config, query, sequence, part, work, threads, bases / 1e6, cpu_set)
+        for part, cpu_set in zip(parts, cpu_sets)
+    ]
+    wait(jobs)
+    return list(islice(merge(*(job.result() for job in jobs)), config.max_sequences - 1))
 
 
 def align_rna_hits(config, sequence, hits):
@@ -232,8 +284,13 @@ def configure_search_cpus(args, parser):
     if args.sharded_databases:
         available = os.sched_getaffinity(0)
         args.cpus = min(args.cpus, MAX_SEARCH_CPUS, len(available))
+        args.numa_cpus = read_numa_cpu_groups(available)
         os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(available)))
-        print(f"MSA shard search CPU budget: {args.cpus}", flush=True)
+        print(
+            f"MSA shard search CPU budget: {args.cpus}, NUMA CPU groups: "
+            f"{[len(group) for group in args.numa_cpus]}",
+            flush=True,
+        )
 
 
 def run_pipeline(data_pipeline, fold_input, args):
@@ -258,14 +315,14 @@ def run_pipeline(data_pipeline, fold_input, args):
                 query = work / "query.fa"
                 query.write_text(f">query\n{target_sequence}\n", encoding="ascii")
                 if isinstance(config, msa_config.JackhmmerConfig):
-                    hits = search_database(args, config, query, work, name)
+                    hits = search_database(args, config, query, work, name, pool)
                     a3m = f">query\n{target_sequence}\n" + "".join(
                         f">{description}\n{residues}\n"
                         for _, _, _, description, residues in hits
                     )
                 else:
                     hits = search_rna_database(
-                        args, config, query, target_sequence, work, name,
+                        args, config, query, target_sequence, work, name, pool,
                     )
                     a3m = align_rna_hits(
                         config, target_sequence, hits,
@@ -278,8 +335,9 @@ def run_pipeline(data_pipeline, fold_input, args):
                 deduplicate=deduplicate,
             )
 
-    with patch.object(msa, "get_msa", get_msa):
-        return data_pipeline.process(fold_input)
+    with ThreadPoolExecutor(max_workers=args.cpus) as pool:
+        with patch.object(msa, "get_msa", get_msa):
+            return data_pipeline.process(fold_input)
 
 
 def prepare_data_pipeline(args, parser):
