@@ -169,8 +169,8 @@ class ComposeScreen(Screen):
                 yield Static(tr("Import job file"), id="import_title")
                 yield Static(tr("Format"), id="import_format_label")
                 yield RadioSet(
-                    RadioButton(tr("AlphaFold Server JSON"), value=True, id="import_server"),
-                    RadioButton("run_alphafold", id="import_alphafold"),
+                    RadioButton(tr("alphafold server"), value=True, id="import_server"),
+                    RadioButton("run_alphafold.py", id="import_alphafold"),
                     id="import_format",
                 )
                 with Horizontal():

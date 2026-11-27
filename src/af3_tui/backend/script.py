@@ -43,12 +43,15 @@ def build_cli_args(
         json_path=json_path,
         output_dir=output_dir,
         model_dir=model_dir,
-        run_data_pipeline=spec.inferred_run_data_pipeline or spec.use_sharded_search,
+        run_data_pipeline=not spec.run_inference,
         run_inference=spec.run_inference,
         overrides={
             name: value
             for name, value in spec.flag_overrides.items()
-            if name not in {"run_data_pipeline", "use_cpu", "gpu_device", "flash_attention_implementation"}
+            if name not in {
+                "run_data_pipeline", "run_inference", "use_cpu", "gpu_device",
+                "flash_attention_implementation",
+            }
         },
     )
     # CPU-only mode is enforced here so stale user/job settings cannot disable it.
@@ -56,7 +59,19 @@ def build_cli_args(
     values.pop("flash_attention_implementation", None)
     values["cpu_device"] = "localhost:0"
     values["use_cpu"] = True
+    values.pop("run_data_pipeline", None)
+    values.pop("run_inference", None)
     return registry.to_argv(values)
+
+
+def job_template_path(spec: JobSpec) -> Path:
+    relative_path = (
+        "bh_version/local_run.sh.j2" if spec.uses_bh_launcher else "hw_version/job_run.sh.j2"
+    )
+    path = templates_dir() / relative_path
+    if not path.is_file():
+        raise FileNotFoundError(f"AF3 version {spec.af3_version} template missing: {path}")
+    return path
 
 
 def render_job_run_sh(
@@ -65,8 +80,20 @@ def render_job_run_sh(
     json_path: str = "./input/job.json",
     output_dir: str = "./output",
     tmp_base: str = "./local_af3_tmp",
+    prepared_output: Optional[str] = None,
     registry: Optional[FlagRegistry] = None,
 ) -> str:
+    template_path = job_template_path(spec)
+    if spec.uses_bh_launcher:
+        return _render_simple(
+            template_path.read_text(encoding="utf-8"),
+            {
+                "queue": quote(spec.dsub.queue),
+                "input": quote(json_path),
+                "output": quote(output_dir),
+            },
+        )
+
     defaults = load_defaults()
     model_dir = spec.model_dir or defaults.get("model_dir", "")
     af3_exec = defaults.get("af3_exec") or f"{model_dir}/run_alphafold"
@@ -81,59 +108,58 @@ def render_job_run_sh(
         registry=registry,
     )
 
-    prepare_msa = ""
-    if spec.use_sharded_search:
-        if not spec.can_use_sharded_search:
-            raise ValueError("No protein or RNA chains with automatic MSA search")
+    sharded = not spec.run_inference and spec.use_sharded_search and spec.can_use_sharded_search
+    if spec.run_inference:
+        command = " ".join([quote(af3_exec), *(quote(arg) for arg in cli_args)])
+    else:
         db_dirs = [
             arg.partition("=")[2] for arg in cli_args if arg.startswith("--db_dir=")
         ]
         if not db_dirs:
-            raise ValueError("Sharded search requires database directories")
+            raise ValueError("Data preparation requires database directories")
         source_json = Path(json_path)
-        prepared_json = str(source_json.parent / "sharded" / source_json.name)
-        shard_count = 72
-        shards = project_root() / f"resources/public_databases_shards_{shard_count}"
-        command = [
-            "python3", str(templates_dir() / "prepare_sharded_msa.py"),
-            "--input", json_path, "--output", prepared_json,
-            "--shards", str(shards), "--shard-count", str(shard_count), "--cpus", "576",
+        pipeline_args = [
+            str(templates_dir() / "run_data_pipline_from_shards.py"),
+            "--input", json_path,
+            "--output", prepared_output or str(Path(output_dir) / f"{source_json.stem}_data.json"),
         ]
-        for arg in cli_args:
-            if arg.startswith("--nhmmer_n_cpu="):
-                command.extend(["--nhmmer-cpus", arg.partition("=")[2]])
+        if sharded:
+            pipeline_args.extend([
+                "--shards", str(project_root() / "resources/public_databases_shards_72"),
+                "--shard-count", "72", "--cpus", "576",
+            ])
         for db_dir in db_dirs:
-            command.extend(["--db-dir", db_dir])
-        prepare_msa = " ".join(quote(part) for part in command) + " || exit $?"
-        cli_args = [
-            arg for arg in cli_args
-            if not arg.startswith(("--json_path=", "--db_dir="))
-        ]
-        cli_args.extend([
-            quote(f"--json_path={prepared_json}"),
-            quote(f"--db_dir={','.join(db_dirs)}"),
-        ])
+            pipeline_args.extend(["--db-dir", db_dir])
+        pipeline_flags = {
+            "--pdb_database_path": "--pdb-database-path",
+            "--max_template_date": "--max-template-date",
+            "--jackhmmer_n_cpu": "--jackhmmer-cpus",
+            "--nhmmer_n_cpu": "--nhmmer-cpus",
+        }
+        for arg in cli_args:
+            name, _, value = arg.partition("=")
+            if name in pipeline_flags:
+                pipeline_args.extend([pipeline_flags[name], value])
+        command = (
+            'env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
+            '"${AF3_PYTHON_PREFIX}/bin/python" '
+            + " ".join(quote(part) for part in pipeline_args)
+        )
 
     ctx: Dict[str, Any] = {
-        "prepare_msa": prepare_msa,
+        "command": command,
         "dsub_name": dsub.name,
         "dsub_queue": dsub.queue,
-        "dsub_nprocs": 576 if spec.use_sharded_search else dsub.nprocs,
-        "dsub_nnodes": 1 if spec.use_sharded_search else dsub.nnodes,
-        "dsub_exclusive": "#DSUB -x job\n" if spec.use_sharded_search else "",
+        "dsub_nprocs": 576 if sharded else dsub.nprocs,
+        "dsub_nnodes": 1 if sharded else dsub.nnodes,
+        "dsub_exclusive": "#DSUB -x job\n" if sharded else "",
         "dsub_stdout": dsub.stdout,
         "dsub_stderr": dsub.stderr,
-        "json_path": json_path,
-        "output_dir": output_dir,
-        "model_dir": model_dir,
-        "tmp_base": tmp_base,
-        "af3_exec": af3_exec,
+        "output_dir": quote(output_dir),
         "module_use": module.get("use", ""),
         "module_load": module.get("load", ""),
-        "cli_args_block": format_cli_args_block(cli_args),
     }
 
-    template_path = templates_dir() / "job_run.sh.j2"
     template = template_path.read_text(encoding="utf-8")
     return _render_simple(template, ctx)
 

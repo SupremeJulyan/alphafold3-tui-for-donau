@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import string
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -125,6 +125,14 @@ class EntitySpec(BaseModel):
     # None uses automatic template search; [] explicitly disables templates.
     templates: Optional[List[TemplateSpec]] = None
 
+    @property
+    def has_unpaired_msa(self) -> bool:
+        return self.unpaired_msa is not None or bool(self.unpaired_msa_path)
+
+    @property
+    def has_paired_msa(self) -> bool:
+        return self.paired_msa is not None or bool(self.paired_msa_path)
+
     @field_validator("sequence")
     @classmethod
     def _strip_seq(cls, v: str) -> str:
@@ -209,6 +217,7 @@ class JobSpec(BaseModel):
     model_seeds: List[int] = Field(default_factory=list)
     jobs_root: Optional[str] = None
     run_inference: bool = True
+    af3_version: Literal["hw", "bh"] = "hw"
     use_sharded_search: bool = False
 
     @property
@@ -216,12 +225,8 @@ class JobSpec(BaseModel):
         return any(
             bool(entity.sequence)
             and entity.entity_type in (EntityType.PROTEIN, EntityType.RNA)
-            and entity.unpaired_msa is None
-            and entity.unpaired_msa_path is None
-            and (
-                entity.entity_type == EntityType.RNA
-                or (entity.paired_msa is None and entity.paired_msa_path is None)
-            )
+            and not entity.has_unpaired_msa
+            and (entity.entity_type == EntityType.RNA or not entity.has_paired_msa)
             for entity in self.entities
         )
 
@@ -240,13 +245,25 @@ class JobSpec(BaseModel):
         return v[:120] or "af3_job"
 
     @property
+    def uses_bh_launcher(self) -> bool:
+        return self.af3_version == "bh" and self.run_inference
+
+    @property
     def inferred_run_data_pipeline(self) -> bool:
         return any(
-            entity.entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA)
-            and bool(entity.sequence)
+            bool(entity.sequence)
             and (
-                entity.entity_type != EntityType.PROTEIN
-                or not entity.templates
+                (
+                    entity.entity_type in (EntityType.PROTEIN, EntityType.RNA)
+                    and not entity.has_unpaired_msa
+                )
+                or (
+                    entity.entity_type == EntityType.PROTEIN
+                    and (
+                        entity.templates is None
+                        or not entity.has_paired_msa
+                    )
+                )
             )
             for entity in self.entities
         )

@@ -12,13 +12,16 @@ import pytest
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.script import render_job_run_sh
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "prepare_sharded_msa.py"
+TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "run_data_pipline_from_shards.py"
 QUERY = "ACGUGUUGACCUACGUAGGCUAAUGAAUUGCCGAUGCUGAAGCCCUAGUCAGACGUUUGC"
 
 
 def test_rna_only_job_enables_sharding():
     rna = EntitySpec(entity_type=EntityType.RNA, sequence=QUERY)
-    job = JobSpec(entities=[rna], use_sharded_search=True, flag_overrides={"nhmmer_n_cpu": 2})
+    job = JobSpec(
+        entities=[rna], run_inference=False, use_sharded_search=True,
+        flag_overrides={"nhmmer_n_cpu": 2},
+    )
     assert job.can_use_sharded_search
     script = render_job_run_sh(job)
     command = shlex.split(next(line for line in script.splitlines() if TEMPLATE.name in line))
@@ -67,6 +70,10 @@ def test_rna_shards_generate_a3m(tmp_path, monkeypatch, capsys):
     ])
     namespace = module["main"].__globals__
     monkeypatch.setitem(namespace, "bind_search_socket", lambda: None)
+    monkeypatch.setitem(
+        namespace, "prepare_data_pipeline",
+        lambda args, parser, data: args.output.write_text(json.dumps(data)),
+    )
     calls = []
     run = namespace["subprocess"].run
 
@@ -89,5 +96,5 @@ def test_rna_shards_generate_a3m(tmp_path, monkeypatch, capsys):
     assert aligned.splitlines().count(QUERY) == 1
     assert results[1]["unpairedMsa"] == aligned
     assert results[2]["unpairedMsa"] == ""
-    assert results[3]["unpairedMsaPath"] == str(tmp_path / "existing.a3m")
+    assert results[3]["unpairedMsaPath"] == "existing.a3m"
     assert capsys.readouterr().out.count("(2 shards") == 2

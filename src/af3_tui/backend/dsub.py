@@ -6,14 +6,16 @@ import json
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from af3_tui.backend.config import load_defaults
-from af3_tui.backend.models import JobSpec
-from af3_tui.backend.store import JobStore
+from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.store import JobStore, parse_bh_job_id
 
 
 @dataclass
@@ -129,6 +131,7 @@ class DsubSubmitter:
         *,
         dry_run: bool = False,
         job_dir: Optional[Path] = None,
+        cancelled: Optional[Callable[[], bool]] = None,
     ) -> SubmitResult:
         if not spec.entities:
             return SubmitResult(
@@ -138,13 +141,40 @@ class DsubSubmitter:
                 message="No entities to submit",
             )
 
+        for index, entity in enumerate(spec.entities, start=1):
+            if (
+                entity.entity_type == EntityType.PROTEIN
+                and entity.has_unpaired_msa != entity.has_paired_msa
+            ):
+                return SubmitResult(
+                    ok=False,
+                    job_dir=job_dir or Path("."),
+                    dsub_job_id=None,
+                    message=(
+                        f"Protein entity {index}: provide both unpaired and paired MSA "
+                        "or leave both unset for automatic search. Use an empty string "
+                        "to explicitly skip one MSA."
+                    ),
+                )
+
         store = self.store
         if not self._store_explicit and spec.jobs_root:
             store = JobStore(root=Path(spec.jobs_root).expanduser())
-        job_dir = store.materialize(spec, job_dir=job_dir)
-        script = job_dir / "job_run.sh"
+        dependency = None
+        preparation_dir = None
+        prepared_input = None
+        if spec.run_inference and spec.inferred_run_data_pipeline:
+            preparation = spec.model_copy(update={"run_inference": False})
+            preparation_dir = store.create_job_dir(preparation)
+            prepared_input = preparation_dir.resolve() / "output" / f"{spec.name}.json"
+            store.materialize(preparation, job_dir=preparation_dir, prepared_output=prepared_input)
+            job_dir = store.materialize(spec, job_dir=job_dir, inference_input=prepared_input)
+        else:
+            job_dir = store.materialize(spec, job_dir=job_dir)
 
         if dry_run:
+            if preparation_dir is not None:
+                store.update_status(preparation_dir, "prepared", extra={"dry_run": True})
             store.update_status(job_dir, "prepared", extra={"dry_run": True})
             return SubmitResult(
                 ok=True,
@@ -154,23 +184,91 @@ class DsubSubmitter:
                 dry_run=True,
             )
 
-        binary = self.dsub_bin
+        if preparation_dir is not None:
+            result = self._submit_materialized(store, preparation_dir)
+            dependency = result.dsub_job_id
+            if not result.ok or dependency is None:
+                message = f"Could not submit preprocessing or obtain its job ID: {result.message}"
+                store.update_status(job_dir, "submit_failed", extra={"submit_output": message})
+                return SubmitResult(False, job_dir, None, message)
+            store.update_status(
+                job_dir, "prepared", extra={"preparation_dsub_job_id": dependency}
+            )
+
+            if spec.uses_bh_launcher:
+                try:
+                    self._wait_for_preparation(store, preparation_dir, dependency, cancelled)
+                    if prepared_input is None or not prepared_input.is_file():
+                        raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
+                except RuntimeError as exc:
+                    store.update_status(job_dir, "submit_failed", extra={"submit_output": str(exc)})
+                    return SubmitResult(False, job_dir, None, str(exc))
+                dependency = None
+
+        return self._submit_materialized(
+            store, job_dir, uses_bh_launcher=spec.uses_bh_launcher, dependency=dependency
+        )
+
+    def _wait_for_preparation(
+        self,
+        store: JobStore,
+        job_dir: Path,
+        job_id: str,
+        cancelled: Optional[Callable[[], bool]],
+    ) -> None:
+        consecutive_errors = 0
+        while cancelled is None or not cancelled():
+            try:
+                state = self.query_status(job_id)
+                status = self.local_status(state)
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                consecutive_errors += 1
+                if consecutive_errors >= 3:
+                    raise RuntimeError(f"Could not check preprocessing job {job_id}: {exc}") from exc
+            else:
+                consecutive_errors = 0
+                if status != "running":
+                    store.update_status(job_dir, status, extra={"donau_state": state})
+                    if status == "failed":
+                        raise RuntimeError(f"Preprocessing job {job_id} ended in state {state}")
+                    if cancelled is None or not cancelled():
+                        return
+                    break
+            time.sleep(5)
+        raise RuntimeError(f"Stopped waiting for preprocessing job {job_id}")
+
+    def _submit_materialized(
+        self,
+        store: JobStore,
+        job_dir: Path,
+        *,
+        uses_bh_launcher: bool = False,
+        dependency: Optional[str] = None,
+    ) -> SubmitResult:
+        binary = "bash" if uses_bh_launcher else self.dsub_bin
         if not Path(binary).is_file() and shutil.which(binary) is None:
+            error = f"Submission binary not found: {binary}"
             store.update_status(
                 job_dir,
                 "error",
-                extra={"error": f"dsub binary not found: {binary}"},
+                extra={"error": error},
             )
             return SubmitResult(
                 ok=False,
                 job_dir=job_dir,
                 dsub_job_id=None,
-                message=f"dsub binary not found: {binary}",
+                message=error,
             )
 
+        command = [binary]
+        if dependency is not None:
+            command.extend(["--dependency", f"{dependency}=SUCCEEDED"])
+        if not uses_bh_launcher:
+            command.append("--script")
+        command.append("job_run.sh")
         try:
             proc = subprocess.run(
-                [binary, "--script", str(script.name)],
+                command,
                 cwd=str(job_dir),
                 capture_output=True,
                 text=True,
@@ -186,7 +284,9 @@ class DsubSubmitter:
             )
 
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        dsub_id = _parse_dsub_job_id(combined)
+        dsub_id = parse_bh_job_id(proc.stdout or "") if uses_bh_launcher else None
+        if dsub_id is None:
+            dsub_id = _parse_dsub_job_id(combined)
         if proc.returncode != 0:
             store.update_status(
                 job_dir,
@@ -201,7 +301,7 @@ class DsubSubmitter:
                 ok=False,
                 job_dir=job_dir,
                 dsub_job_id=dsub_id,
-                message=combined.strip() or f"dsub exit {proc.returncode}",
+                message=combined.strip() or f"{binary} exit {proc.returncode}",
             )
 
         store.update_status(

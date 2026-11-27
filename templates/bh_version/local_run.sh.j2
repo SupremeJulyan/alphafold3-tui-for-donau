@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ ! -r /etc/profile.d/donaukit_scheduler.sh ]]; then
+  printf '%s\n' 'BH submission requires a Donau login node.' >&2
+  exit 2
+fi
+
+export AF3_LX_QUEUE={{ queue }}
+AF3_RELEASE="${AF3_RELEASE:-/work_ssd/software/soft/app/vbaseapp/af3/1.0_eap261120}"
+export AF3_MODEL_DIR="${AF3_MODEL_DIR:-$AF3_RELEASE/../model}"
+export AF3_LX_CACHE_ROOT="${AF3_LX_CACHE_ROOT:-$PWD/cache}"
+
+if [[ ! -r "$AF3_RELEASE/submit.sh" ]]; then
+  printf 'Cannot read submission entry point: %s\n' "$AF3_RELEASE/submit.sh" >&2
+  exit 2
+fi
+
+exec bash "$AF3_RELEASE/submit.sh" 16r {{ input }} {{ output }}

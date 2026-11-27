@@ -30,6 +30,14 @@ def _build_nucleic_acid_modifications(entity: EntitySpec) -> List[Dict[str, Any]
     return modifications
 
 
+def _msa_fields(value: Optional[str], path: Optional[str], field: str) -> Dict[str, str]:
+    if value is not None:
+        return {field: value}
+    if path:
+        return {f"{field}Path": str(Path(path).expanduser().resolve())}
+    return {}
+
+
 def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
     """Serialize JobSpec to alphafold3 input dict (no MSA unless provided)."""
     if not spec.entities:
@@ -52,10 +60,8 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
                 "id": chain_id,
                 "sequence": ent.sequence,
             }
-            if ent.unpaired_msa is not None:
-                body["unpairedMsa"] = ent.unpaired_msa
-            if ent.paired_msa is not None:
-                body["pairedMsa"] = ent.paired_msa
+            body.update(_msa_fields(ent.unpaired_msa, ent.unpaired_msa_path, "unpairedMsa"))
+            body.update(_msa_fields(ent.paired_msa, ent.paired_msa_path, "pairedMsa"))
             if ent.modifications:
                 body["modifications"] = [
                     {"ptmType": item.ptm_type, "ptmPosition": item.ptm_position}
@@ -92,6 +98,7 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
             body = {"id": chain_id, "sequence": ent.sequence}
             if ent.modifications:
                 body["modifications"] = _build_nucleic_acid_modifications(ent)
+            body.update(_msa_fields(ent.unpaired_msa, ent.unpaired_msa_path, "unpairedMsa"))
             sequences.append({"rna": body})
 
         elif ent.entity_type in (EntityType.LIGAND, EntityType.CCD_CODE):
@@ -118,6 +125,13 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
         template.mmcif_path
         for entity in spec.entities
         for template in (entity.templates or [])
+    ):
+        version = max(version, 2)
+    if any(
+        key in entity
+        for item in sequences
+        for entity in item.values()
+        for key in ("unpairedMsaPath", "pairedMsaPath")
     ):
         version = max(version, 2)
     return {
@@ -265,6 +279,17 @@ def import_server_job(data: Union[Dict[str, Any], List[Any]]) -> JobSpec:
     )
 
 
+def _resolve_import_paths(job: JobSpec, source_path: Path) -> JobSpec:
+    _resolve_import_template_paths(job, source_path)
+    for entity in job.entities:
+        for attr in ("unpaired_msa_path", "paired_msa_path"):
+            value = getattr(entity, attr)
+            if value:
+                path = Path(value).expanduser()
+                setattr(entity, attr, str((source_path.parent / path).resolve()))
+    return job
+
+
 def import_any_json(path: Path) -> JobSpec:
     """Load AF3 or Server JSON file into JobSpec."""
     with path.open("r", encoding="utf-8") as f:
@@ -279,7 +304,7 @@ def import_any_json(path: Path) -> JobSpec:
     if isinstance(data, dict) and (
         data.get("dialect") == "alphafold3" or "sequences" in data
     ):
-        return _af3_dict_to_jobspec(data)
+        return _resolve_import_paths(_af3_dict_to_jobspec(data), path)
 
     # Heuristic: top-level list already handled; bare server object without dialect
     if isinstance(data, dict) and any(
@@ -292,7 +317,7 @@ def import_any_json(path: Path) -> JobSpec:
         first = data["sequences"][0]
         if any(k in first for k in ("proteinChain", "dnaSequence", "rnaSequence")):
             return import_server_job(data)
-        return _af3_dict_to_jobspec(data)
+        return _resolve_import_paths(_af3_dict_to_jobspec(data), path)
 
     raise ValueError(f"Unrecognized JSON format: {path}")
 
@@ -422,7 +447,7 @@ def load_jobs_json(
                     f"Selected {expected_dialect} format, but job {index} uses {actual} format"
                 )
             job = _job_from_bulk_item(item)
-            _resolve_import_template_paths(job, path)
+            _resolve_import_paths(job, path)
             raw_name = item.get("name") if isinstance(item, dict) else None
             if not raw_name:
                 job.name = f"imported_job_{index}"
@@ -449,6 +474,8 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
                     copies=copies,
                     unpaired_msa=p.get("unpairedMsa"),
                     paired_msa=p.get("pairedMsa"),
+                    unpaired_msa_path=p.get("unpairedMsaPath"),
+                    paired_msa_path=p.get("pairedMsaPath"),
                     modifications=[
                         {
                             "ptm_type": modification["ptmType"],
@@ -498,6 +525,8 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
                     entity_type=EntityType.RNA,
                     sequence=r.get("sequence", ""),
                     copies=copies,
+                    unpaired_msa=r.get("unpairedMsa"),
+                    unpaired_msa_path=r.get("unpairedMsaPath"),
                     modifications=[
                         {
                             "modification_type": modification["modificationType"],

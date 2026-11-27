@@ -6,20 +6,18 @@
 {{ dsub_exclusive }}#DSUB -o {{ dsub_stdout }}
 #DSUB -e {{ dsub_stderr }}
 
-JSON_PATH="{{ json_path }}"
-OUTPUT_DIR="{{ output_dir }}"
-AF3_EXEC={{ af3_exec }}
+set -e
+
+OUTPUT_DIR={{ output_dir }}
 
 module use {{ module_use }}
 module load {{ module_load }}
 
 mkdir -p "${OUTPUT_DIR}"
-ulimit -s unlimited
-ulimit -l unlimited
+ulimit -s unlimited || true
+ulimit -l unlimited || true
 
 {
-{{ prepare_msa }}
-time -p ${AF3_EXEC} \
-{{ cli_args_block }}
+time -p {{ command }}
 } 2>&1
 

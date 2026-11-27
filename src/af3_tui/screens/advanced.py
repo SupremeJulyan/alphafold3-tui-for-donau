@@ -231,8 +231,6 @@ class AdvancedScreen(Screen):
                 refresh()
 
     def _apply(self) -> None:
-        # Pipeline execution is inferred from entity/MSA/template settings.
-        self.job.run_inference = True
         self.job.jobs_root = None
         md = self.query_one("#model_dir", Input).value.strip()
         self.job.model_dir = md or None

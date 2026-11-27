@@ -403,7 +403,10 @@ class HistoryScreen(Screen):
         else:
             elapsed_label = "—"
         job_id = meta.get("dsub_job_id") or meta.get("job_id", "?")
-        return f"{meta.get('name', '')}  ·  {job_id}  ·  {status_label}  ·  {elapsed_label}"
+        name = meta.get("name", "")
+        if (meta.get("spec") or {}).get("run_inference") is False:
+            name = f"{name} ({tr('Data preparation')})"
+        return f"{name} {job_id} {status_label} {elapsed_label}"
 
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
@@ -434,7 +437,19 @@ class HistoryScreen(Screen):
         if job_dir.parent != root:
             return None
         dsub_job_id = meta.get("dsub_job_id")
-        dsub_spec = (meta.get("spec") or {}).get("dsub") or {}
+        spec = meta.get("spec") or {}
+        if spec.get("af3_version") == "bh" and spec.get("run_inference", True):
+            scheduler_id = str(dsub_job_id or "")
+            if not re.fullmatch(r"[0-9]+", scheduler_id):
+                return None
+            log_root = (Path.home() / "jobs" / "lx-run").resolve()
+            log_dir = (log_root / scheduler_id).resolve()
+            path = (log_dir / "stdout.log").resolve()
+            if log_dir.parent != log_root or path.parent != log_dir:
+                return None
+            return path
+
+        dsub_spec = spec.get("dsub") or {}
         stdout = str(dsub_spec.get("stdout") or "out.log")
         if "%J" in stdout:
             if not dsub_job_id:
@@ -512,6 +527,10 @@ class HistoryScreen(Screen):
                 self._log_cache[key] = tail
                 if len(self._log_cache) > 8:
                     self._log_cache.pop(next(iter(self._log_cache)))
+        except FileNotFoundError as exc:
+            if category == "in_progress":
+                return tr("Waiting for stdout log.")
+            return f"Could not read stdout log {path}: {exc}"
         except OSError as exc:
             return f"Could not read stdout log {path}: {exc}"
         header = f"{path}\n{'-' * min(len(str(path)), 80)}"
@@ -547,6 +566,11 @@ class HistoryScreen(Screen):
         output_root = output_root.resolve()
         if not output_root.is_relative_to(job_dir) or not output_root.is_dir():
             return None
+        prepared_input = (meta.get("paths") or {}).get("prepared_input")
+        if prepared_input:
+            path = Path(prepared_input).resolve()
+            if path.is_relative_to(output_root) and path.is_file():
+                return path
         data_paths = sorted(output_root.rglob("*_data.json"))
         return data_paths[-1] if data_paths else None
 
@@ -601,6 +625,12 @@ class HistoryScreen(Screen):
         result.remove_class("success", "failed", "running")
         if category == "completed":
             output = (meta.get("paths") or {}).get("output") or "Unavailable"
+            output_label = "Output"
+            if (meta.get("spec") or {}).get("run_inference") is False:
+                prepared_input = self._output_data_path(meta)
+                if prepared_input is not None:
+                    output = str(prepared_input)
+                    output_label = tr("Prepared AF3 input")
             elapsed = self._elapsed_seconds(meta)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("success")
@@ -608,7 +638,7 @@ class HistoryScreen(Screen):
             result.update(
                 f"[bold green]{job_id} JOB SUCCEEDED[/bold green] · "
                 f"[bold]Runtime:[/bold] {runtime}\n"
-                f"[bold]Output:[/bold] {output}"
+                f"[bold]{output_label}:[/bold] {output}"
             )
             return
         if category == "failed":
@@ -628,9 +658,14 @@ class HistoryScreen(Screen):
             state = str(meta.get("donau_state") or meta.get("status") or "unknown").upper()
             result.add_class("running")
             job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
+            dependency = meta.get("preparation_dsub_job_id")
+            dependency_text = (
+                "\n" + tr("Preparation job ID: {job_id}", job_id=dependency)
+                if dependency else ""
+            )
             result.update(
                 f"[bold yellow]{job_id} JOB RUNNING[/bold yellow] · "
-                f"[bold]Donau state:[/bold] {state}"
+                f"[bold]Donau state:[/bold] {state}{dependency_text}"
             )
             return
         if category == "saved_draft":

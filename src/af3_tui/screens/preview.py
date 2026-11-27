@@ -6,15 +6,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, DataTable, Header, Input, Label, Static, Switch
+from textual.widgets import Button, DataTable, Header, Input, Label, Select, Static, Switch
+from textual.worker import get_current_worker
 
 from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
 from af3_tui.backend.config import save_user_settings
-from af3_tui.backend.dsub import DsubSubmitter
+from af3_tui.backend.dsub import DsubSubmitter, SubmitResult
 from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.script import job_template_path
 from af3_tui.backend.store import JobStore
 from af3_tui.i18n import tr
 
@@ -38,13 +41,11 @@ class PreviewScreen(Screen):
     #preview_body { height: 1fr; padding: 2 4; }
     .form-row { height: auto; margin-bottom: 1; }
     .form-row Label { width: 24; color: $text-muted; }
-    .form-row Input { width: 1fr; }
-    .seed-row, #sharding_row { align-vertical: middle; }
-    #sharding_spacer { width: 24; height: 1; }
-    #sharding_row #sharding_label { color: $text; text-style: bold; }
+    .form-row Input, .form-row Select { width: 1fr; }
+    .seed-row { align-vertical: middle; }
     #name_hint, #seed_hint { height: auto; color: $text-muted; padding-left: 28; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
-    #pipeline_mode, #quota { height: auto; text-style: bold; }
+    #quota { height: auto; text-style: bold; }
     #quota { margin-bottom: 1; }
     #result { height: auto; }
     #preview_actions { height: auto; padding: 1 4; border-top: solid $primary; }
@@ -56,14 +57,13 @@ class PreviewScreen(Screen):
     def __init__(self, job: JobSpec) -> None:
         super().__init__()
         self.job = job
+        self._submitting = False
         if job.name in ("", "af3_job"):
             job.name = datetime.now().strftime("%Y-%m-%d_%H:%M")
 
     def compose(self) -> ComposeResult:
         seeds = str(self.job.model_seeds[0]) if self.job.model_seeds else ""
         seed_auto = not self.job.model_seeds
-        sharding_available = self.job.can_use_sharded_search
-        sharding_enabled = self.job.use_sharded_search and sharding_available
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Job name"))
@@ -75,6 +75,14 @@ class PreviewScreen(Screen):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Queue"))
                 yield Input(value=self.job.dsub.queue, id="dsub_queue")
+            with Horizontal(classes="form-row"):
+                yield Label(tr("AF3 version"))
+                yield Select(
+                    [("hw", "hw"), ("bh", "bh")],
+                    value=self.job.af3_version,
+                    allow_blank=False,
+                    id="af3_version",
+                )
             with Horizontal(classes="form-row seed-row"):
                 yield Label(tr("Seed"))
                 yield Input(value=seeds, id="model_seed", placeholder=tr("Automatic"))
@@ -88,30 +96,8 @@ class PreviewScreen(Screen):
                 ),
                 id="seed_hint",
             )
-            with Horizontal(id="sharding_row", classes="form-row"):
-                yield Label(tr("Sharded search"), id="sharding_label")
-                yield Input(
-                    value=self._sharding_status(sharding_enabled),
-                    disabled=True,
-                    id="sharding_status",
-                )
-                yield Switch(
-                    value=sharding_enabled,
-                    disabled=not sharding_available,
-                    id="sharded_search",
-                )
-                yield Static("", id="sharding_spacer")
             yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
-            yield Static(
-                tr(
-                    "Data pipeline: Run"
-                    if self.job.inferred_run_data_pipeline
-                    or (self.job.use_sharded_search and sharding_available)
-                    else "Data pipeline: Skip"
-                ),
-                id="pipeline_mode",
-            )
             yield Static(id="quota")
             yield Static(id="result")
         with Horizontal(id="preview_actions"):
@@ -167,24 +153,14 @@ class PreviewScreen(Screen):
 
     def _refresh_submit_state(self) -> None:
         valid = bool(self.query_one("#job_name", Input).value.strip())
-        self.query_one("#btn_submit", Button).disabled = not valid
+        self.query_one("#btn_submit", Button).disabled = self._submitting or not valid
+        self.query_one("#btn_back", Button).disabled = self._submitting
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "job_name":
             self._refresh_submit_state()
 
-    @staticmethod
-    def _sharding_status(enabled: bool) -> str:
-        return tr("Sharding enabled" if enabled else "Sharding disabled")
-
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        if event.switch.id == "sharded_search":
-            self.query_one("#sharding_status", Input).value = self._sharding_status(event.value)
-            enabled = self.job.inferred_run_data_pipeline or event.value
-            self.query_one("#pipeline_mode", Static).update(
-                tr("Data pipeline: Run" if enabled else "Data pipeline: Skip")
-            )
-            return
         if event.switch.id != "seed_auto":
             return
         seed_input = self.query_one("#model_seed", Input)
@@ -224,12 +200,10 @@ class PreviewScreen(Screen):
                 )
                 return False
 
+        self.job.af3_version = self.query_one("#af3_version", Select).value
+        self.job.run_inference = True
         self.job.name = JobSpec(name=name).name
         self.job.model_seeds = seeds
-        self.job.use_sharded_search = (
-            self.job.can_use_sharded_search
-            and self.query_one("#sharded_search", Switch).value
-        )
         self.job.dsub.queue = queue
         return True
 
@@ -240,14 +214,40 @@ class PreviewScreen(Screen):
             self.action_submit()
 
     def action_submit(self) -> None:
-        if not self._apply_submission_fields():
+        if self._submitting or not self._apply_submission_fields():
             return
+        self._submitting = True
+        self._refresh_submit_state()
+        label = (
+            "Waiting for preprocessing before BH inference."
+            if self.job.uses_bh_launcher and self.job.inferred_run_data_pipeline
+            else "Submitting to Donau."
+        )
+        self.query_one("#result", Static).update(tr(label))
+        self._submit_job(self.job.model_copy(deep=True))
+
+    @work(thread=True)
+    def _submit_job(self, spec: JobSpec) -> None:
+        worker = get_current_worker()
         try:
-            save_user_settings({"dsub": {"queue": self.job.dsub.queue}})
-            result = DsubSubmitter().submit(self.job)
+            job_template_path(spec)
+            save_user_settings({"dsub": {"queue": spec.dsub.queue}})
+            result = DsubSubmitter().submit(spec, cancelled=lambda: worker.is_cancelled)
         except Exception as exc:
-            self.query_one("#result", Static).update(f"Failed: {exc}")
-            self.notify(str(exc), severity="error")
+            if not worker.is_cancelled:
+                self.app.call_from_thread(self._submission_finished, None, str(exc))
+        else:
+            if not worker.is_cancelled:
+                self.app.call_from_thread(self._submission_finished, result)
+
+    def _submission_finished(
+        self, result: Optional[SubmitResult], error: str = ""
+    ) -> None:
+        self._submitting = False
+        self._refresh_submit_state()
+        if result is None:
+            self.query_one("#result", Static).update(f"Failed: {error}")
+            self.notify(error, severity="error")
             return
         msg = (
             f"{'Submitted' if result.ok else 'Submit failed'}\n"

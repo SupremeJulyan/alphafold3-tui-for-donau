@@ -1,7 +1,9 @@
-"""Prepare a separate AF3 input JSON using the site's public FASTA shards."""
+"""Prepare AF3 input with MSAs and PDB templates, optionally using FASTA shards."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import date
 from functools import lru_cache
 from heapq import merge
 from itertools import islice
@@ -16,7 +18,9 @@ import tempfile
 from time import perf_counter
 
 
-SHARD_CPUS = 4
+LEGACY_SHARD_CPUS = 4
+FULL_NODE_SHARDS = 72
+FULL_NODE_SHARD_CPUS = 8
 
 UNIREF = "uniref90_2022_05.fa"
 UNIPROT = "uniprot_all_2021_04.fa"
@@ -29,6 +33,19 @@ RNA_DATABASES = (
     "nt_rna_2023_02_23_clust_seq_id_90_cov_80_rep_seq.fasta",
 )
 RNA_HIT_LIMIT = 9999
+
+DATABASES = {
+    "small_bfd_database_path": "bfd-first_non_consensus_sequences.fasta",
+    "mgnify_database_path": "mgy_clusters_2022_05.fa",
+    "uniprot_cluster_annot_database_path": "uniprot_all_2021_04.fa",
+    "uniref90_database_path": "uniref90_2022_05.fa",
+    "ntrna_database_path": "nt_rna_2023_02_23_clust_seq_id_90_cov_80_rep_seq.fasta",
+    "rfam_database_path": "rfam_14_9_clust_seq_id_90_cov_80_rep_seq.fasta",
+    "rna_central_database_path": "rnacentral_active_seq_id_90_cov_80_linclust.fasta",
+    "seqres_database_path": "pdb_seqres_2022_09_28.fasta",
+    "pdb_database_path": "mmcif_files",
+}
+
 
 
 def read_stockholm(path, sequence):
@@ -94,13 +111,21 @@ def search_database(args, binary, query, sequence, work, name):
     z = int(manifest["sequence_count_z_value"])
     if z <= 0:
         raise ValueError(f"Invalid shard manifest in {directory}")
-    workers = min(count, args.cpus // (SHARD_CPUS + 1))
+    if count == FULL_NODE_SHARDS:
+        threads = FULL_NODE_SHARD_CPUS
+        workers = count
+        if args.cpus < workers * threads:
+            raise ValueError(f"{workers} Jackhmmer processes need {workers * threads} worker CPUs")
+    else:
+        threads = LEGACY_SHARD_CPUS
+        workers = min(count, args.cpus // (threads + 1))
+    print(f"Jackhmmer: {workers} concurrent processes, {threads} worker threads each", flush=True)
     started = perf_counter()
     status = "failed"
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
-                pool.submit(search, binary, query, sequence, part, work / f"{part.name}.sto", SHARD_CPUS, z)
+                pool.submit(search, binary, query, sequence, part, work / f"{part.name}.sto", threads, z)
                 for part in parts
             ]
             hits = [hit for future in futures for hit in future.result()]
@@ -247,6 +272,27 @@ def a3m(sequence, hits, deduplicate_sequences):
     return "\n".join(lines) + "\n"
 
 
+def socket_id(cpu):
+    topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id")
+    return int(topology.read_text())
+
+
+def set_hmmer_affinity(cpus):
+    os.sched_setaffinity(0, cpus)
+    os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(cpus)))
+
+
+def bind_full_node_search():
+    sockets = {}
+    for cpu in os.sched_getaffinity(0):
+        sockets.setdefault(socket_id(cpu), set()).add(cpu)
+    if len(sockets) != 2:
+        raise ValueError(f"Expected two available CPU sockets, found {len(sockets)}")
+    cpus = set().union(*sockets.values())
+    set_hmmer_affinity(cpus)
+    print(f"MSA search bound to CPU sockets {sorted(sockets)} ({len(cpus)} CPUs)", flush=True)
+
+
 def bind_search_socket():
     """Select a physical socket unused by the site's AF3 inference rankfile."""
     default_rankfile = (
@@ -269,10 +315,6 @@ def bind_search_socket():
     if not inference_cpus:
         raise ValueError(f"No inference CPUs found in {rankfile}")
 
-    def socket_id(cpu):
-        topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id")
-        return int(topology.read_text())
-
     inference_sockets = {socket_id(cpu) for cpu in inference_cpus}
     available = {}
     for cpu in os.sched_getaffinity(0):
@@ -282,38 +324,31 @@ def bind_search_socket():
     if not available:
         raise ValueError(f"No available CPU socket outside inference sockets {sorted(inference_sockets)}")
     socket, cpus = max(available.items(), key=lambda item: (len(item[1]), -item[0]))
-    os.sched_setaffinity(0, cpus)
-    # The module's Jackhmmer wrapper otherwise widens child affinity to the whole node.
-    os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(cpus)))
+    set_hmmer_affinity(cpus)
     print(f"MSA search bound to CPU socket {socket} ({len(cpus)} CPUs)", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--shards", type=Path, required=True)
-    parser.add_argument("--shard-count", type=int, default=64)
-    parser.add_argument("--db-dir", type=Path, action="append", required=True)
-    parser.add_argument("--cpus", type=int, required=True)
-    parser.add_argument("--nhmmer-cpus", type=int, default=8)
-    args = parser.parse_args()
+def prepare_sharded_msa(args, parser):
     if args.shard_count < 1 or args.nhmmer_cpus < 1:
         parser.error("shard count and nhmmer CPUs must be positive")
+    full_node = args.shard_count == FULL_NODE_SHARDS
     try:
-        bind_search_socket()
+        if full_node:
+            bind_full_node_search()
+        else:
+            bind_search_socket()
     except (OSError, ValueError) as exc:
-        parser.error(f"Cannot bind MSA search to a separate CPU socket: {exc}")
+        parser.error(f"Cannot bind MSA search CPUs: {exc}")
     args.cpus = min(args.cpus, len(os.sched_getaffinity(0)))
-    if args.cpus < SHARD_CPUS + 1:
-        parser.error(f"shard preparation requires at least {SHARD_CPUS + 1} CPUs")
+    if args.cpus < LEGACY_SHARD_CPUS + 1:
+        parser.error(f"shard preparation requires at least {LEGACY_SHARD_CPUS + 1} CPUs")
     data = json.loads(args.input.read_text(encoding="utf-8"))
     cache = {}
     rna_cache = {}
     with tempfile.TemporaryDirectory(prefix="af3-shards-") as temp:
         for item in data["sequences"]:
             rna = item.get("rna")
-            if rna is not None and all(rna.get(key) is None for key in ("unpairedMsa", "unpairedMsaPath")):
+            if rna is not None and rna.get("unpairedMsa") is None and not rna.get("unpairedMsaPath"):
                 sequence = rna["sequence"]
                 if sequence not in rna_cache:
                     with tempfile.TemporaryDirectory(dir=temp) as directory:
@@ -325,9 +360,10 @@ def main():
             protein = item.get("protein")
             if protein is None:
                 continue
-            if any(protein.get(key) is not None for key in (
-                "unpairedMsa", "pairedMsa", "unpairedMsaPath", "pairedMsaPath",
-            )):
+            if any(
+                protein.get(field) is not None or protein.get(f"{field}Path")
+                for field in ("unpairedMsa", "pairedMsa")
+            ):
                 continue
             sequence = protein["sequence"]
             if sequence not in cache:
@@ -335,7 +371,10 @@ def main():
                     work = Path(directory)
                     query = work / "query.fa"
                     query.write_text(f">query\n{sequence}\n", encoding="ascii")
-                    binary = find_binary("jackhmmer")
+                    # This search runs before template search. The native binary inherits the
+                    # two-socket affinity without the MPI wrapper's taskset loop.
+                    binary = shutil.which("jackhmmer") if full_node else None
+                    binary = binary or find_binary("jackhmmer")
                     unpaired = []
                     for name in UNPAIRED:
                         unpaired.extend(search_database(args, binary, query, sequence, work, name))
@@ -344,18 +383,96 @@ def main():
             protein["unpairedMsa"], protein["pairedMsa"] = cache[sequence]
     if not cache and not rna_cache:
         parser.error("no protein or RNA chains with automatic MSA search")
+    return data
+
+
+def process_with_custom_templates(data_pipeline, fold_input):
+    from alphafold3.common.folding_input import ProteinChain
+
+    def with_templates(chain, templates):
+        return ProteinChain(
+            id=chain.id,
+            sequence=chain.to_dict()["protein"]["sequence"],
+            ptms=chain.ptms,
+            unpaired_msa=chain.unpaired_msa,
+            paired_msa=chain.paired_msa,
+            templates=templates,
+        )
+
+    custom_templates = {
+        chain.id: chain.templates
+        for chain in fold_input.protein_chains
+        if chain.templates and chain.unpaired_msa is None and chain.paired_msa is None
+    }
+    if not custom_templates:
+        return data_pipeline.process(fold_input)
+
+    # An empty list lets AF3 fill MSAs without searching for replacement templates.
+    chains = [
+        with_templates(chain, []) if chain.id in custom_templates else chain
+        for chain in fold_input.chains
+    ]
+    result = data_pipeline.process(replace(fold_input, chains=chains))
+    return replace(result, chains=[
+        with_templates(chain, custom_templates[chain.id])
+        if chain.id in custom_templates else chain
+        for chain in result.chains
+    ])
+
+
+def prepare_data_pipeline(args, parser, prepared_data):
+    from alphafold3.common import folding_input
+    from alphafold3.data import pipeline
+
+    settings = {}
+    for field, filename in DATABASES.items():
+        if field == "pdb_database_path" and args.pdb_database_path is not None:
+            candidates = [args.pdb_database_path]
+        else:
+            candidates = [root / filename for root in args.db_dir]
+        database = next((path for path in candidates if path.exists()), None)
+        if database is None:
+            parser.error(f"database not found: {', '.join(map(str, candidates))}")
+        settings[field] = str(database)
+    for binary in ("jackhmmer", "nhmmer", "hmmalign", "hmmbuild", "hmmsearch"):
+        path = shutil.which(binary)
+        if path is None:
+            parser.error(f"{binary} is missing from PATH")
+        settings[f"{binary}_binary_path"] = path
+
+    config = pipeline.DataPipelineConfig(
+        **settings,
+        jackhmmer_n_cpu=args.jackhmmer_cpus,
+        nhmmer_n_cpu=args.nhmmer_cpus,
+        max_template_date=args.max_template_date,
+    )
+    if prepared_data is None:
+        fold_input, = folding_input.load_fold_inputs_from_path(args.input)
+    else:
+        fold_input = folding_input.Input.from_json(json.dumps(prepared_data), args.input)
+    result = process_with_custom_templates(pipeline.DataPipeline(config), fold_input)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    for item in data["sequences"]:
-        for entity in item.values():
-            if not isinstance(entity, dict):
-                continue
-            for record in [entity, *(entity.get("templates") or [])]:
-                for key in ("unpairedMsaPath", "pairedMsaPath", "mmcifPath"):
-                    if record.get(key):
-                        record[key] = str((args.input.parent / record[key]).resolve())
-    if data.get("userCCDPath"):
-        data["userCCDPath"] = str((args.input.parent / data["userCCDPath"]).resolve())
-    args.output.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    args.output.write_text(result.to_json() + "\n", encoding="utf-8")
+    print(f"Prepared AF3 input: {args.output}")
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--shards", type=Path)
+    parser.add_argument("--shard-count", type=int, default=FULL_NODE_SHARDS)
+    parser.add_argument("--db-dir", type=Path, action="append", required=True)
+    parser.add_argument("--cpus", type=int, default=576)
+    parser.add_argument("--nhmmer-cpus", type=int, default=8)
+    parser.add_argument("--pdb-database-path", type=Path)
+    parser.add_argument("--jackhmmer-cpus", type=int, default=8)
+    parser.add_argument("--max-template-date", type=date.fromisoformat, default=date(2021, 9, 30))
+    args = parser.parse_args()
+
+    prepared_data = prepare_sharded_msa(args, parser) if args.shards is not None else None
+    prepare_data_pipeline(args, parser, prepared_data)
 
 
 if __name__ == "__main__":

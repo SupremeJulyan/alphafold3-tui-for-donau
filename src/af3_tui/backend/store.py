@@ -25,6 +25,22 @@ def _slug(name: str) -> str:
     return (s or "job")[:80]
 
 
+def parse_bh_job_id(output: str) -> Optional[str]:
+    """Read the job ID from the BH launcher's JSON response."""
+    for line in output.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            response = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(response, dict):
+            job_id = str(response.get("job_id", ""))
+            if re.fullmatch(r"[0-9]+", job_id):
+                return job_id
+    return None
+
+
 class JobStore:
     def __init__(self, root: Optional[Path] = None) -> None:
         configured_root = root or default_jobs_root()
@@ -42,7 +58,14 @@ class JobStore:
         (job_dir / "local_af3_tmp").mkdir(parents=True)
         return job_dir
 
-    def materialize(self, spec: JobSpec, job_dir: Optional[Path] = None) -> Path:
+    def materialize(
+        self,
+        spec: JobSpec,
+        job_dir: Optional[Path] = None,
+        *,
+        inference_input: Optional[Path] = None,
+        prepared_output: Optional[Path] = None,
+    ) -> Path:
         """Write input JSON, job_run.sh, and meta.json under job_dir."""
         job_dir = job_dir or self.create_job_dir(spec)
         json_name = f"{spec.name}.json"
@@ -53,8 +76,9 @@ class JobStore:
         write_job_run_sh(
             spec,
             job_dir / "job_run.sh",
-            json_path=json_rel,
+            json_path=str(inference_input) if inference_input is not None else json_rel,
             output_dir="./output",
+            prepared_output=str(prepared_output) if prepared_output is not None else None,
             tmp_base="./local_af3_tmp",
         )
 
@@ -72,6 +96,8 @@ class JobStore:
                 "output": str(job_dir / "output"),
             },
         }
+        if prepared_output is not None:
+            meta["paths"]["prepared_input"] = str(prepared_output)
         self.write_meta(job_dir, meta)
         return job_dir
 
@@ -152,7 +178,12 @@ class JobStore:
         if not path.is_file():
             return {"job_id": job_dir.name, "status": "unknown"}
         with path.open("r", encoding="utf-8") as f:
-            return json.load(f)
+            meta = json.load(f)
+        if not meta.get("dsub_job_id") and (meta.get("spec") or {}).get("af3_version") == "bh":
+            job_id = parse_bh_job_id(meta.get("submit_output") or "")
+            if job_id is not None:
+                meta["dsub_job_id"] = job_id
+        return meta
 
     def update_status(
         self,
