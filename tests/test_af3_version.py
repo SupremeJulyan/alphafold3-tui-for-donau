@@ -121,8 +121,8 @@ def test_preparation_only_uses_shared_pipeline(version, sharded):
 
 
 
-@pytest.mark.parametrize("preparation_ok", [True, False])
-def test_hw_submission_chains_preprocessing(tmp_path, monkeypatch, preparation_ok):
+@pytest.mark.parametrize("sharded", [True, False])
+def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypatch, sharded):
     from types import SimpleNamespace
 
     from af3_tui.backend import dsub
@@ -137,39 +137,28 @@ def test_hw_submission_chains_preprocessing(tmp_path, monkeypatch, preparation_o
 
     def run(command, *, cwd, **kwargs):
         calls.append((command, Path(cwd)))
-        job_id = 12340 + len(calls)
-        if not preparation_ok:
-            return SimpleNamespace(stdout="", stderr="submission refused", returncode=1)
         return SimpleNamespace(
-            stdout=f"Submit job <{job_id}> successfully", stderr="", returncode=0
+            stdout="Submit job <12341> successfully", stderr="", returncode=0
         )
 
     monkeypatch.setattr(dsub.subprocess, "run", run)
     spec = JobSpec(
-        name="chain-test",
+        name="single-job",
+        use_sharded_search=sharded,
         entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")],
     )
     result = submitter.submit(spec)
-    prepare_dir = calls[0][1]
-    assert calls[0][0] == ["dsub", "--script", "job_run.sh"]
-    prepared_input = prepare_dir / "output" / "chain-test.json"
-    prepare_script = (prepare_dir / "job_run.sh").read_text()
-    inference_script = (result.job_dir / "job_run.sh").read_text()
-    assert "run_data_pipline_from_shards.py" in prepare_script
-    assert f"--output {prepared_input}" in prepare_script
-    assert f"--json_path={prepared_input}" in inference_script
-    assert "--run_data_pipeline" not in inference_script
-    assert result.ok is preparation_ok
-    if preparation_ok:
-        assert calls[1] == (
-            ["dsub", "--dependency", "12341=SUCCEEDED", "--script", "job_run.sh"],
-            result.job_dir,
-        )
-        assert result.dsub_job_id == "12342"
-        assert store.read_meta(result.job_dir)["preparation_dsub_job_id"] == "12341"
-    else:
-        assert len(calls) == 1
-        assert store.read_meta(result.job_dir)["status"] == "submit_failed"
+    assert result.ok
+    assert result.dsub_job_id == "12341"
+    assert calls == [(["dsub", "--script", "job_run.sh"], result.job_dir)]
+    assert len(store.list_jobs()) == 1
+    rendered = (result.job_dir / "job_run.sh").read_text()
+    assert rendered.index("run_data_pipline_from_shards.py") < rendered.index("time -p run_alphafold")
+    assert "--output local_af3_tmp/single-job.json" in rendered
+    assert "--json_path=local_af3_tmp/single-job.json" in rendered
+    assert "--run_data_pipeline" not in rendered
+    assert ("#DSUB -x job" in rendered) is sharded
+    assert ("--shards " in rendered) is sharded
 
 
 @pytest.mark.parametrize(
@@ -215,11 +204,27 @@ def test_bh_waits_for_preprocessing(tmp_path, monkeypatch, final_state, write_ou
     spec = JobSpec(
         af3_version="bh", entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")]
     )
-    result = submitter.submit(spec)
+    started = []
+
+    def on_preparation_submitted(result):
+        assert len(calls) == 1
+        assert result.dsub_job_id == "12341"
+        assert store.read_meta(result.job_dir)["status"] == "running"
+        assert [meta["job_id"] for meta in store.list_jobs()] == [result.job_dir.name]
+        started.append(result.job_dir)
+
+    result = submitter.submit(spec, on_preparation_submitted=on_preparation_submitted)
+    assert started == [result.job_dir]
     assert result.ok is expected_ok
     assert calls[0][0] == ["dsub", "--script", "job_run.sh"]
     actual = store.read_meta(result.job_dir)
     assert actual["preparation_dsub_job_id"] == "12341"
+    preparation_dir = calls[0][1]
+    preparation_meta = store.read_meta(preparation_dir)
+    assert preparation_meta.pop("hidden_from_history") is True
+    store.write_meta(preparation_dir, preparation_meta)
+    assert [meta["job_id"] for meta in store.list_jobs()] == [result.job_dir.name]
+    assert len(store.list_jobs(include_hidden=True)) == 2
     if expected_ok:
         assert len(calls) == 2
         assert result.dsub_job_id == "12342"

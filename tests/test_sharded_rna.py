@@ -5,7 +5,7 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
-import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,15 +30,13 @@ def test_rna_only_job_enables_sharding():
     assert command[command.index("--nhmmer-cpus") + 1] == "2"
 
 
-def test_rna_shards_generate_a3m(tmp_path, monkeypatch, capsys):
-    if not all(shutil.which(name) for name in ("nhmmer", "hmmbuild", "hmmalign")):
+def test_rna_shards_merge_hits(tmp_path, monkeypatch, capsys):
+    if not shutil.which("nhmmer"):
         pytest.skip("HMMER binaries are required")
     module = runpy.run_path(str(TEMPLATE))
-    rfam, *sharded_databases = module["RNA_DATABASES"]
-    db_dir = tmp_path / "db"
-    db_dir.mkdir()
-    rfam_hit = QUERY[:20] + "A" + QUERY[21:]
-    (db_dir / rfam).write_text(f">rfam\n{rfam_hit}\n")
+    sharded_databases = [module["DATABASES"][key] for key in (
+        "rna_central_database_path", "ntrna_database_path",
+    )]
     shard_root = tmp_path / "shards"
     for index, name in enumerate(sharded_databases):
         directory = shard_root / f"{name}.shards2"
@@ -54,47 +52,25 @@ def test_rna_shards_generate_a3m(tmp_path, monkeypatch, capsys):
             )
             assert module["count_nucleotides"](part) == len(QUERY)
 
-    source = tmp_path / "input.json"
-    output = tmp_path / "output.json"
-    chain = {"sequence": QUERY}
-    source.write_text(json.dumps({"sequences": [
-        {"rna": chain},
-        {"rna": chain},
-        {"rna": dict(chain, unpairedMsa="")},
-        {"rna": dict(chain, unpairedMsaPath="existing.a3m")},
-    ]}))
-    monkeypatch.setattr(sys, "argv", [
-        str(TEMPLATE), "--input", str(source), "--output", str(output),
-        "--shards", str(shard_root), "--shard-count", "2", "--db-dir", str(db_dir),
-        "--cpus", "9", "--nhmmer-cpus", "2",
-    ])
-    namespace = module["main"].__globals__
-    monkeypatch.setitem(namespace, "bind_search_socket", lambda: None)
-    monkeypatch.setitem(
-        namespace, "prepare_data_pipeline",
-        lambda args, parser, data: args.output.write_text(json.dumps(data)),
-    )
-    calls = []
+    query = tmp_path / "query.fa"
+    query.write_text(f">query\n{QUERY}\n")
+    args = SimpleNamespace(shards=shard_root, shard_count=2, cpus=9)
+    config = SimpleNamespace(binary_path=shutil.which("nhmmer"), n_cpu=2,
+                             e_value=0.001, max_sequences=10000)
+    namespace = module["search_rna_database"].__globals__
     run = namespace["subprocess"].run
+    calls = []
 
     def record_command(command, **kwargs):
-        if Path(command[0]).name == "nhmmer":
-            calls.append(command)
+        calls.append(command)
         return run(command, **kwargs)
 
     monkeypatch.setattr(namespace["subprocess"], "run", record_command)
-    module["main"]()
-    assert len(calls) == 5
-    assert "-Z" not in calls[0]
-    assert all(float(call[call.index("-Z") + 1]) == 2 * len(QUERY) / 1e6
-               for call in calls[1:])
-
-    results = [item["rna"] for item in json.loads(output.read_text())["sequences"]]
-    aligned = results[0]["unpairedMsa"]
-    assert aligned.startswith(f">query\n{QUERY}\n")
-    assert "rfam/" in aligned and "shard_0_1/" in aligned and "shard_1_1/" in aligned
-    assert aligned.splitlines().count(QUERY) == 1
-    assert results[1]["unpairedMsa"] == aligned
-    assert results[2]["unpairedMsa"] == ""
-    assert results[3]["unpairedMsaPath"] == "existing.a3m"
+    for index, name in enumerate(sharded_databases):
+        hits = module["search_rna_database"](args, config, query, QUERY, tmp_path, name)
+        assert {hit[2].split("/")[0] for hit in hits} == {
+            f"shard_{index}_0", f"shard_{index}_1",
+        }
+    assert len(calls) == 4
+    assert all(float(call[call.index("-Z") + 1]) == 2 * len(QUERY) / 1e6 for call in calls)
     assert capsys.readouterr().out.count("(2 shards") == 2

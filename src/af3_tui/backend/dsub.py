@@ -132,6 +132,7 @@ class DsubSubmitter:
         dry_run: bool = False,
         job_dir: Optional[Path] = None,
         cancelled: Optional[Callable[[], bool]] = None,
+        on_preparation_submitted: Optional[Callable[[SubmitResult], None]] = None,
     ) -> SubmitResult:
         if not spec.entities:
             return SubmitResult(
@@ -160,10 +161,9 @@ class DsubSubmitter:
         store = self.store
         if not self._store_explicit and spec.jobs_root:
             store = JobStore(root=Path(spec.jobs_root).expanduser())
-        dependency = None
         preparation_dir = None
         prepared_input = None
-        if spec.run_inference and spec.inferred_run_data_pipeline:
+        if spec.uses_bh_launcher and spec.inferred_run_data_pipeline:
             preparation = spec.model_copy(update={"run_inference": False})
             preparation_dir = store.create_job_dir(preparation)
             prepared_input = preparation_dir.resolve() / "output" / f"{spec.name}.json"
@@ -192,22 +192,20 @@ class DsubSubmitter:
                 store.update_status(job_dir, "submit_failed", extra={"submit_output": message})
                 return SubmitResult(False, job_dir, None, message)
             store.update_status(
-                job_dir, "prepared", extra={"preparation_dsub_job_id": dependency}
+                job_dir, "running", extra={"preparation_dsub_job_id": dependency}
             )
+            if on_preparation_submitted is not None:
+                on_preparation_submitted(SubmitResult(True, job_dir, dependency, result.message))
 
-            if spec.uses_bh_launcher:
-                try:
-                    self._wait_for_preparation(store, preparation_dir, dependency, cancelled)
-                    if prepared_input is None or not prepared_input.is_file():
-                        raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
-                except RuntimeError as exc:
-                    store.update_status(job_dir, "submit_failed", extra={"submit_output": str(exc)})
-                    return SubmitResult(False, job_dir, None, str(exc))
-                dependency = None
+            try:
+                self._wait_for_preparation(store, preparation_dir, dependency, cancelled)
+                if prepared_input is None or not prepared_input.is_file():
+                    raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
+            except RuntimeError as exc:
+                store.update_status(job_dir, "submit_failed", extra={"submit_output": str(exc)})
+                return SubmitResult(False, job_dir, None, str(exc))
 
-        return self._submit_materialized(
-            store, job_dir, uses_bh_launcher=spec.uses_bh_launcher, dependency=dependency
-        )
+        return self._submit_materialized(store, job_dir, uses_bh_launcher=spec.uses_bh_launcher)
 
     def _wait_for_preparation(
         self,
@@ -243,7 +241,6 @@ class DsubSubmitter:
         job_dir: Path,
         *,
         uses_bh_launcher: bool = False,
-        dependency: Optional[str] = None,
     ) -> SubmitResult:
         binary = "bash" if uses_bh_launcher else self.dsub_bin
         if not Path(binary).is_file() and shutil.which(binary) is None:
@@ -261,8 +258,6 @@ class DsubSubmitter:
             )
 
         command = [binary]
-        if dependency is not None:
-            command.extend(["--dependency", f"{dependency}=SUCCEEDED"])
         if not uses_bh_launcher:
             command.append("--script")
         command.append("job_run.sh")

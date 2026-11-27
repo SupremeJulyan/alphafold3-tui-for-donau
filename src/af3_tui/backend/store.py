@@ -98,6 +98,7 @@ class JobStore:
         }
         if prepared_output is not None:
             meta["paths"]["prepared_input"] = str(prepared_output)
+            meta["hidden_from_history"] = True
         self.write_meta(job_dir, meta)
         return job_dir
 
@@ -210,9 +211,23 @@ class JobStore:
         for child in sorted(self.root.iterdir(), reverse=True):
             if child.is_dir() and (child / "meta.json").is_file():
                 meta = self.read_meta(child)
-                if include_hidden or not meta.get("hidden_from_history"):
-                    jobs.append(meta)
-        return jobs
+                jobs.append(meta)
+        if include_hidden:
+            return jobs
+        # Older BH submissions left their linked preparation jobs visible.
+        preparation_ids = {
+            str(meta["preparation_dsub_job_id"])
+            for meta in jobs
+            if meta.get("preparation_dsub_job_id")
+        }
+        return [
+            meta for meta in jobs
+            if not meta.get("hidden_from_history")
+            and not (
+                (meta.get("spec") or {}).get("run_inference") is False
+                and str(meta.get("dsub_job_id")) in preparation_ids
+            )
+        ]
 
     def submitted_today(self) -> int:
         """Confirmed jobs created today; drafts and prepared jobs do not count."""

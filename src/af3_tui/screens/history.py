@@ -279,6 +279,7 @@ class HistoryScreen(Screen):
                 or search in str(meta.get("name", "")).casefold()
                 or search in str(meta.get("job_id", "")).casefold()
                 or search in str(meta.get("dsub_job_id", "")).casefold()
+                or search in str(meta.get("preparation_dsub_job_id", "")).casefold()
             )
         ]
         page_count = max(1, (len(self._filtered) + self._page_size - 1) // self._page_size)
@@ -402,7 +403,9 @@ class HistoryScreen(Screen):
             elapsed_label = self._format_duration(elapsed) if elapsed is not None else "—"
         else:
             elapsed_label = "—"
-        job_id = meta.get("dsub_job_id") or meta.get("job_id", "?")
+        job_id = (
+            meta.get("dsub_job_id") or meta.get("preparation_dsub_job_id") or meta.get("job_id", "?")
+        )
         name = meta.get("name", "")
         if (meta.get("spec") or {}).get("run_inference") is False:
             name = f"{name} ({tr('Data preparation')})"
@@ -411,7 +414,8 @@ class HistoryScreen(Screen):
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
         self.query_one("#btn_stop_job", Button).disabled = not (
-            category == "in_progress" and bool(meta.get("dsub_job_id"))
+            category == "in_progress"
+            and bool(meta.get("dsub_job_id") or meta.get("preparation_dsub_job_id"))
         )
         self.query_one("#btn_export", Button).disabled = category != "completed"
 
@@ -813,7 +817,7 @@ class HistoryScreen(Screen):
         if self._category(str(meta.get("status", ""))) != "in_progress":
             self.notify("Only active jobs can be stopped", severity="warning")
             return
-        dsub_job_id = str(meta.get("dsub_job_id") or "")
+        dsub_job_id = str(meta.get("dsub_job_id") or meta.get("preparation_dsub_job_id") or "")
         if not dsub_job_id:
             self.notify("This job has no Donau job ID", severity="warning")
             return

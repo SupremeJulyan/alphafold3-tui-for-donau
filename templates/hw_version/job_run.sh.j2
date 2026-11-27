@@ -18,6 +18,6 @@ ulimit -s unlimited || true
 ulimit -l unlimited || true
 
 {
-time -p {{ command }}
+{{ commands }}
 } 2>&1
 

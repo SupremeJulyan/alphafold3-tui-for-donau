@@ -22,15 +22,17 @@ def test_72_shards_use_72_concurrent_eight_thread_searches(tmp_path, monkeypatch
     ))
     all_started = Barrier(len(parts))
 
-    def search(binary, query, sequence, part, output, threads, z):
+    def search(config, query, part, output, threads, z):
         assert threads == 8
         assert z == 100
         all_started.wait(timeout=10)
-        return [part]
+        return [(0.0, 0.0, part.name, part.name, part)]
 
     monkeypatch.setitem(namespace, "search", search)
     args = SimpleNamespace(shards=tmp_path, shard_count=72, cpus=576)
-    assert search_database(args, "jackhmmer", None, "ACDE", tmp_path, database) == parts
+    config = SimpleNamespace(max_sequences=73)
+    hits = search_database(args, config, None, tmp_path, database)
+    assert [hit[-1] for hit in hits] == sorted(parts)
     args.cpus -= 1
     with pytest.raises(ValueError, match="576 worker CPUs"):
-        search_database(args, "jackhmmer", None, "ACDE", tmp_path, database)
+        search_database(args, config, None, tmp_path, database)

@@ -100,28 +100,32 @@ def render_job_run_sh(
     module = defaults.get("module") or {}
     dsub = spec.dsub
 
-    cli_args = build_cli_args(
-        spec,
-        json_path=json_path,
-        output_dir=output_dir,
-        model_dir=model_dir,
-        registry=registry,
-    )
-
-    sharded = not spec.run_inference and spec.use_sharded_search and spec.can_use_sharded_search
-    if spec.run_inference:
-        command = " ".join([quote(af3_exec), *(quote(arg) for arg in cli_args)])
-    else:
+    needs_preparation = not spec.run_inference or spec.inferred_run_data_pipeline
+    sharded = needs_preparation and spec.use_sharded_search and spec.can_use_sharded_search
+    commands = []
+    inference_input = json_path
+    if needs_preparation:
+        cli_args = build_cli_args(
+            spec.model_copy(update={"run_inference": False}),
+            json_path=json_path,
+            output_dir=output_dir,
+            model_dir=model_dir,
+            registry=registry,
+        )
         db_dirs = [
             arg.partition("=")[2] for arg in cli_args if arg.startswith("--db_dir=")
         ]
         if not db_dirs:
             raise ValueError("Data preparation requires database directories")
         source_json = Path(json_path)
+        if spec.run_inference:
+            inference_input = str(Path(tmp_base) / source_json.name)
+        else:
+            inference_input = prepared_output or str(Path(output_dir) / f"{source_json.stem}_data.json")
         pipeline_args = [
             str(templates_dir() / "run_data_pipline_from_shards.py"),
             "--input", json_path,
-            "--output", prepared_output or str(Path(output_dir) / f"{source_json.stem}_data.json"),
+            "--output", inference_input,
         ]
         if sharded:
             pipeline_args.extend([
@@ -140,14 +144,28 @@ def render_job_run_sh(
             name, _, value = arg.partition("=")
             if name in pipeline_flags:
                 pipeline_args.extend([pipeline_flags[name], value])
-        command = (
+        commands.append(
             'env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
             '"${AF3_PYTHON_PREFIX}/bin/python" '
             + " ".join(quote(part) for part in pipeline_args)
         )
 
+    if spec.run_inference:
+        cli_args = build_cli_args(
+            spec,
+            json_path=inference_input,
+            output_dir=output_dir,
+            model_dir=model_dir,
+            registry=registry,
+        )
+        commands.append(" ".join([quote(af3_exec), *(quote(arg) for arg in cli_args)]))
+
+    timed_commands = "\n".join(f"time -p {command}" for command in commands)
+    if len(commands) > 1:
+        timed_commands = f"time -p {{\n{timed_commands}\n}}"
+
     ctx: Dict[str, Any] = {
-        "command": command,
+        "commands": timed_commands,
         "dsub_name": dsub.name,
         "dsub_queue": dsub.queue,
         "dsub_nprocs": 576 if sharded else dsub.nprocs,

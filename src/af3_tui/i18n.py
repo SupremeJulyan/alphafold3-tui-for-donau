@@ -154,6 +154,7 @@ _ZH = {
     "Automatic": "自动",
     "Input summary": "输入概览",
     "Sharded search": "分片搜索",
+    "No protein or RNA chain requires automatic MSA search.": "当前没有需要自动搜索 MSA 的蛋白链或 RNA 链。",
     "Sharding enabled": "开启",
     "Sharding disabled": "关闭",
     "Data pipeline: Run": "数据管线：运行",
