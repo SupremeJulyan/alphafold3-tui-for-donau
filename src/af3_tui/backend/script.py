@@ -130,7 +130,7 @@ def render_job_run_sh(
         if sharded:
             pipeline_args.extend([
                 "--shards", str(project_root() / "resources/public_databases_shards_72"),
-                "--shard-count", "72", "--cpus", "576",
+                "--cpus", "576",
             ])
         for db_dir in db_dirs:
             pipeline_args.extend(["--db-dir", db_dir])

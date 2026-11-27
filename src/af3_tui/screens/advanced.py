@@ -69,9 +69,6 @@ class AdvancedScreen(Screen):
         yield Header()
         with VerticalScroll(id="adv_body"):
             yield Static(tr("Job configuration"))
-            yield Static(tr("System settings"), classes="section")
-            yield Static(tr("System configuration is managed by the application and updated at first launch."))
-            yield Static(tr("User settings"), classes="section")
             yield Static(tr("Language"), classes="section")
             yield Select(
                 [(tr("English"), "en"), (tr("简体中文"), "zh")],

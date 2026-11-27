@@ -219,7 +219,7 @@ class JobSpec(BaseModel):
     jobs_root: Optional[str] = None
     run_inference: bool = True
     af3_version: Literal["hw", "bh"] = "hw"
-    use_sharded_search: bool = False
+    use_sharded_search: bool = True
 
     @property
     def can_use_sharded_search(self) -> bool:

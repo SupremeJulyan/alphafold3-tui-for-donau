@@ -18,9 +18,8 @@ from time import perf_counter
 from unittest.mock import patch
 
 
-LEGACY_SHARD_CPUS = 4
-FULL_NODE_SHARDS = 72
-FULL_NODE_SHARD_CPUS = 8
+MAX_SEARCH_CPUS = 576
+MAX_SHARD_THREADS = 8
 
 DATABASES = {
     "small_bfd_database_path": "bfd-first_non_consensus_sequences.fasta",
@@ -67,9 +66,25 @@ def search(config, query, database, output, cpus, z):
     return hits[:config.max_sequences - 1]
 
 
-def read_shards(directory, name, count):
+def find_shards(roots, name, count=None):
+    for root in roots:
+        if (root / "manifest.json").is_file():
+            manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+            if manifest.get("shard_prefix") == name:
+                return root
+        pattern = f"{name}.shards{count}" if count is not None else f"{name}.shards*"
+        candidates = sorted(path for path in root.glob(pattern) if path.is_dir())
+        if len(candidates) > 1:
+            raise ValueError(f"Multiple shard sets for {name} in {root}; specify one shard directory")
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def read_shards(directory, name):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    if int(manifest["shard_count"]) != count or manifest["shard_prefix"] != name:
+    count = int(manifest["shard_count"])
+    if not 1 <= count <= MAX_SEARCH_CPUS or manifest["shard_prefix"] != name:
         raise ValueError(f"Invalid shard manifest in {directory}")
     parts = [directory / f"{name}-{index:05d}-of-{count:05d}" for index in range(count)]
     if any(not part.is_file() for part in parts):
@@ -77,22 +92,22 @@ def read_shards(directory, name, count):
     return manifest, parts
 
 
+def shard_threads(count, requested, available):
+    budget = min(MAX_SEARCH_CPUS, available)
+    if count > budget:
+        raise ValueError(f"{count} shard processes need at least {count} CPUs; available: {budget}")
+    return min(requested, MAX_SHARD_THREADS, budget // count)
+
+
 def search_database(args, config, query, work, name):
     print(f"Preparing MSA from {name}", flush=True)
-    directory = args.shards / f"{name}.shards{args.shard_count}"
-    count = args.shard_count
-    manifest, parts = read_shards(directory, name, count)
+    directory = args.sharded_databases[name]
+    manifest, parts = read_shards(directory, name)
     z = int(manifest["sequence_count_z_value"])
     if z <= 0:
         raise ValueError(f"Invalid shard manifest in {directory}")
-    if count == FULL_NODE_SHARDS:
-        threads = FULL_NODE_SHARD_CPUS
-        workers = count
-        if args.cpus < workers * threads:
-            raise ValueError(f"{workers} Jackhmmer processes need {workers * threads} worker CPUs")
-    else:
-        threads = LEGACY_SHARD_CPUS
-        workers = min(count, args.cpus // (threads + 1))
+    workers = len(parts)
+    threads = shard_threads(workers, config.n_cpu, args.cpus)
     print(f"Jackhmmer: {workers} concurrent processes, {threads} worker threads each", flush=True)
     started = perf_counter()
     status = "failed"
@@ -110,7 +125,7 @@ def search_database(args, config, query, work, name):
         return hits
     finally:
         elapsed = perf_counter() - started
-        print(f"Sharded search {status}: {name} ({count} shards) in {elapsed:.2f}s", flush=True)
+        print(f"Sharded search {status}: {name} ({workers} shards) in {elapsed:.2f}s", flush=True)
 
 
 def count_nucleotides(path):
@@ -167,16 +182,16 @@ def rna_hits(config, query, sequence, database, work, cpus, megabases):
 
 
 def search_rna_database(args, config, query, sequence, work, name):
-    directory = args.shards / f"{name}.shards{args.shard_count}"
-    threads = min(config.n_cpu, args.cpus - 1)
-    manifest, parts = read_shards(directory, name, args.shard_count)
-    workers = min(len(parts), args.cpus // (threads + 1))
+    directory = args.sharded_databases[name]
+    manifest, parts = read_shards(directory, name)
+    workers = len(parts)
+    threads = shard_threads(workers, config.n_cpu, args.cpus)
     bases = manifest.get("nucleotide_count")
     if bases is None:
         bases = rna_database_size(tuple(parts), workers)
     if bases <= 0:
         raise ValueError(f"Invalid nucleotide count in {directory}")
-    print(f"Preparing RNA MSA from {name} ({len(parts)} shards, {workers} concurrent)", flush=True)
+    print(f"Preparing RNA MSA from {name} ({workers} shards, {threads} worker threads each)", flush=True)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         jobs = [
             pool.submit(rna_hits, config, query, sequence, part, work, threads, bases / 1e6)
@@ -209,82 +224,22 @@ def align_rna_hits(config, sequence, hits):
     )
 
 
-def socket_id(cpu):
-    topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/physical_package_id")
-    return int(topology.read_text())
-
-
-def set_hmmer_affinity(cpus):
-    os.sched_setaffinity(0, cpus)
-    os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(cpus)))
-
-
-def bind_full_node_search():
-    sockets = {}
-    for cpu in os.sched_getaffinity(0):
-        sockets.setdefault(socket_id(cpu), set()).add(cpu)
-    if len(sockets) != 2:
-        raise ValueError(f"Expected two available CPU sockets, found {len(sockets)}")
-    cpus = set().union(*sockets.values())
-    set_hmmer_affinity(cpus)
-    print(f"MSA search bound to CPU sockets {sorted(sockets)} ({len(cpus)} CPUs)", flush=True)
-
-
-def bind_search_socket():
-    """Select a physical socket unused by the site's AF3 inference rankfile."""
-    default_rankfile = (
-        Path("/work_ssd/software/soft/app/vbaseapp/AlphaFold3/1.0-hpckit26.1.RC1")
-        / "src/af3_repo/rankfiles"
-        / f"rf{os.environ.get('NP') or '8'}x36_numa8_15"
-    )
-    rankfile = Path(os.environ.get("RANKFILE") or default_rankfile)
-    inference_cpus = set()
-    for line in rankfile.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = re.search(r"\bslot\s*=\s*([0-9,-]+)$", line)
-        if not match:
-            raise ValueError(f"Unsupported CPU binding in {rankfile}: {line}")
-        for entry in match[1].split(","):
-            first, _, last = entry.partition("-")
-            inference_cpus.update(range(int(first), int(last or first) + 1))
-    if not inference_cpus:
-        raise ValueError(f"No inference CPUs found in {rankfile}")
-
-    inference_sockets = {socket_id(cpu) for cpu in inference_cpus}
-    available = {}
-    for cpu in os.sched_getaffinity(0):
-        socket = socket_id(cpu)
-        if socket not in inference_sockets:
-            available.setdefault(socket, set()).add(cpu)
-    if not available:
-        raise ValueError(f"No available CPU socket outside inference sockets {sorted(inference_sockets)}")
-    socket, cpus = max(available.items(), key=lambda item: (len(item[1]), -item[0]))
-    set_hmmer_affinity(cpus)
-    print(f"MSA search bound to CPU socket {socket} ({len(cpus)} CPUs)", flush=True)
-
-
 def configure_search_cpus(args, parser):
-    if args.shard_count < 1 or args.nhmmer_cpus < 1:
-        parser.error("shard count and nhmmer CPUs must be positive")
-    full_node = args.shard_count == FULL_NODE_SHARDS
-    try:
-        if full_node:
-            bind_full_node_search()
-        else:
-            bind_search_socket()
-    except (OSError, ValueError) as exc:
-        parser.error(f"Cannot bind MSA search CPUs: {exc}")
-    args.cpus = min(args.cpus, len(os.sched_getaffinity(0)))
-    if args.cpus < LEGACY_SHARD_CPUS + 1:
-        parser.error(f"shard preparation requires at least {LEGACY_SHARD_CPUS + 1} CPUs")
+    if min(args.cpus, args.jackhmmer_cpus, args.nhmmer_cpus) < 1:
+        parser.error("CPU counts must be positive")
+    if args.shard_count is not None and args.shard_count < 1:
+        parser.error("shard count must be positive")
+    if args.sharded_databases:
+        available = os.sched_getaffinity(0)
+        args.cpus = min(args.cpus, MAX_SEARCH_CPUS, len(available))
+        os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(available)))
+        print(f"MSA shard search CPU budget: {args.cpus}", flush=True)
 
 
 def run_pipeline(data_pipeline, fold_input, args):
     from alphafold3.data import msa, msa_config
 
-    if args.shards is None:
+    if not args.sharded_databases:
         return data_pipeline.process(fold_input)
 
     original_get_msa = msa.get_msa
@@ -296,7 +251,7 @@ def run_pipeline(data_pipeline, fold_input, args):
         config = run_config.config
         name = Path(config.database_config.path).name
         with search_lock:
-            if not (args.shards / f"{name}.shards{args.shard_count}").is_dir():
+            if name not in args.sharded_databases:
                 return original_get_msa(target_sequence, run_config, chain_poly_type, deduplicate)
             with tempfile.TemporaryDirectory(prefix="af3-shards-") as directory:
                 work = Path(directory)
@@ -332,7 +287,20 @@ def prepare_data_pipeline(args, parser):
     from alphafold3.data import pipeline
 
     settings = {}
+    args.sharded_databases = {}
     for field, filename in DATABASES.items():
+        if args.shards is not None and field not in {"seqres_database_path", "pdb_database_path"}:
+            try:
+                shard_dir = find_shards(args.db_dir, filename) or find_shards(
+                    [args.shards], filename, args.shard_count,
+                )
+            except (OSError, ValueError) as exc:
+                parser.error(str(exc))
+            if shard_dir is not None:
+                args.sharded_databases[filename] = shard_dir
+                # DataPipeline uses the basename to select the intercepted MSA search.
+                settings[field] = str(shard_dir / filename)
+                continue
         if field == "pdb_database_path" and args.pdb_database_path is not None:
             candidates = [args.pdb_database_path]
         else:
@@ -341,6 +309,7 @@ def prepare_data_pipeline(args, parser):
         if database is None:
             parser.error(f"database not found: {', '.join(map(str, candidates))}")
         settings[field] = str(database)
+    configure_search_cpus(args, parser)
     for binary in ("jackhmmer", "nhmmer", "hmmalign", "hmmbuild", "hmmsearch"):
         path = shutil.which(binary)
         if path is None:
@@ -366,17 +335,15 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shards", type=Path)
-    parser.add_argument("--shard-count", type=int, default=FULL_NODE_SHARDS)
+    parser.add_argument("--shard-count", type=int, help="Select a shard count in the fallback directory")
     parser.add_argument("--db-dir", type=Path, action="append", required=True)
-    parser.add_argument("--cpus", type=int, default=576)
+    parser.add_argument("--cpus", type=int, default=MAX_SEARCH_CPUS)
     parser.add_argument("--nhmmer-cpus", type=int, default=8)
     parser.add_argument("--pdb-database-path", type=Path)
     parser.add_argument("--jackhmmer-cpus", type=int, default=8)
     parser.add_argument("--max-template-date", type=date.fromisoformat, default=date(2021, 9, 30))
     args = parser.parse_args()
 
-    if args.shards is not None:
-        configure_search_cpus(args, parser)
     prepare_data_pipeline(args, parser)
 
 

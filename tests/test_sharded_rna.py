@@ -26,7 +26,7 @@ def test_rna_only_job_enables_sharding():
     script = render_job_run_sh(job)
     command = shlex.split(next(line for line in script.splitlines() if TEMPLATE.name in line))
     assert Path(command[command.index("--shards") + 1]).name == "public_databases_shards_72"
-    assert command[command.index("--shard-count") + 1] == "72"
+    assert "--shard-count" not in command
     assert command[command.index("--nhmmer-cpus") + 1] == "2"
 
 
@@ -54,7 +54,8 @@ def test_rna_shards_merge_hits(tmp_path, monkeypatch, capsys):
 
     query = tmp_path / "query.fa"
     query.write_text(f">query\n{QUERY}\n")
-    args = SimpleNamespace(shards=shard_root, shard_count=2, cpus=9)
+    directories = {name: module["find_shards"]([shard_root], name) for name in sharded_databases}
+    args = SimpleNamespace(sharded_databases=directories, cpus=9)
     config = SimpleNamespace(binary_path=shutil.which("nhmmer"), n_cpu=2,
                              e_value=0.001, max_sequences=10000)
     namespace = module["search_rna_database"].__globals__

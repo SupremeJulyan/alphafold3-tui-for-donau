@@ -206,9 +206,8 @@ class PreviewScreen(Screen):
 
         self.job.af3_version = self.query_one("#af3_version", Select).value
         self.job.run_inference = True
-        self.job.use_sharded_search = (
-            self.job.can_use_sharded_search and self.query_one("#sharded_search", Switch).value
-        )
+        if self.job.can_use_sharded_search:
+            self.job.use_sharded_search = self.query_one("#sharded_search", Switch).value
         self.job.name = JobSpec(name=name).name
         self.job.model_seeds = seeds
         self.job.dsub.queue = queue

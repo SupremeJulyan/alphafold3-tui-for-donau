@@ -29,10 +29,32 @@ def test_72_shards_use_72_concurrent_eight_thread_searches(tmp_path, monkeypatch
         return [(0.0, 0.0, part.name, part.name, part)]
 
     monkeypatch.setitem(namespace, "search", search)
-    args = SimpleNamespace(shards=tmp_path, shard_count=72, cpus=576)
-    config = SimpleNamespace(max_sequences=73)
+    args = SimpleNamespace(sharded_databases={database: tmp_path}, cpus=576)
+    config = SimpleNamespace(max_sequences=73, n_cpu=8)
     hits = search_database(args, config, None, tmp_path, database)
     assert [hit[-1] for hit in hits] == sorted(parts)
-    args.cpus -= 1
-    with pytest.raises(ValueError, match="576 worker CPUs"):
+    args.cpus = 71
+    with pytest.raises(ValueError, match="72 shard processes need at least 72 CPUs"):
         search_database(args, config, None, tmp_path, database)
+
+
+def test_detects_custom_shard_count_and_caps_worker_threads(tmp_path):
+    import json
+
+    module = runpy.run_path(str(TEMPLATE))
+    database = "database.fasta"
+    directory = tmp_path / f"{database}.shards100"
+    directory.mkdir()
+    (directory / "manifest.json").write_text(json.dumps({
+        "shard_prefix": database, "shard_count": 100, "sequence_count_z_value": 100,
+    }))
+    for index in range(100):
+        (directory / f"{database}-{index:05d}-of-00100").touch()
+
+    assert module["find_shards"]([tmp_path], database) == directory
+    assert module["find_shards"]([directory], database) == directory
+    _, parts = module["read_shards"](directory, database)
+    assert len(parts) == 100
+    assert module["shard_threads"](36, 16, 576) == 8
+    assert module["shard_threads"](len(parts), 8, 600) == 5
+    assert module["shard_threads"](len(parts), 8, 300) == 3

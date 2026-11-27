@@ -129,7 +129,7 @@ def test_preview_reenables_search_after_editing_a_prepared_sequence(tmp_path):
             await pilot.pause()
             preview = app.screen
             assert isinstance(preview, PreviewScreen)
-            assert not preview.query_one("#sharded_search", Switch).disabled
+            assert preview.query_one("#sharded_search", Switch).value
             assert preview.job.inferred_run_data_pipeline
             changed, unchanged = preview.job.entities
             assert changed.sequence == "ADDE"
@@ -147,7 +147,7 @@ def test_preview_reenables_search_after_editing_a_prepared_sequence(tmp_path):
             assert isinstance(restored_preview, PreviewScreen)
             assert not list(restored_preview.query("#sharded_search"))
             assert restored_preview._apply_submission_fields()
-            assert not restored_preview.job.use_sharded_search
+            assert restored_preview.job.use_sharded_search
             assert not restored_preview.job.inferred_run_data_pipeline
             assert restored_preview.job.entities[0] == prepared
 
