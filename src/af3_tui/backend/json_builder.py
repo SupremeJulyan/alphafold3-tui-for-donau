@@ -408,7 +408,7 @@ def load_jobs_json(
     else:
         raise ValueError("Top-level JSON must be an object or a list of jobs")
     if not items:
-        raise ValueError("No jobs to process")
+        raise ValueError("No job entries available for import.")
     if len(items) > MAX_BULK_JOBS:
         raise ValueError(f"Too many jobs: {len(items)} (maximum {MAX_BULK_JOBS})")
 

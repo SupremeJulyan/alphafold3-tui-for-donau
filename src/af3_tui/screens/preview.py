@@ -34,10 +34,14 @@ _TYPE_LABELS = {
 class PreviewScreen(Screen):
 
     CSS = """
+    PreviewScreen, PreviewScreen * { text-style: bold; }
     #preview_body { height: 1fr; padding: 2 4; }
     .form-row { height: auto; margin-bottom: 1; }
     .form-row Label { width: 24; color: $text-muted; }
     .form-row Input { width: 1fr; }
+    .seed-row, #sharding_row { align-vertical: middle; }
+    #sharding_spacer { width: 24; height: 1; }
+    #sharding_row #sharding_label { color: $text; text-style: bold; }
     #name_hint, #seed_hint { height: auto; color: $text-muted; padding-left: 28; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
     #pipeline_mode, #quota { height: auto; text-style: bold; }
@@ -59,6 +63,7 @@ class PreviewScreen(Screen):
         seeds = str(self.job.model_seeds[0]) if self.job.model_seeds else ""
         seed_auto = not self.job.model_seeds
         sharding_available = self.job.can_use_sharded_search
+        sharding_enabled = self.job.use_sharded_search and sharding_available
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Job name"))
@@ -70,7 +75,7 @@ class PreviewScreen(Screen):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Queue"))
                 yield Input(value=self.job.dsub.queue, id="dsub_queue")
-            with Horizontal(classes="form-row"):
+            with Horizontal(classes="form-row seed-row"):
                 yield Label(tr("Seed"))
                 yield Input(value=seeds, id="model_seed", placeholder=tr("Automatic"))
                 yield Switch(value=seed_auto, id="seed_auto")
@@ -83,6 +88,19 @@ class PreviewScreen(Screen):
                 ),
                 id="seed_hint",
             )
+            with Horizontal(id="sharding_row", classes="form-row"):
+                yield Label(tr("Sharded search"), id="sharding_label")
+                yield Input(
+                    value=self._sharding_status(sharding_enabled),
+                    disabled=True,
+                    id="sharding_status",
+                )
+                yield Switch(
+                    value=sharding_enabled,
+                    disabled=not sharding_available,
+                    id="sharded_search",
+                )
+                yield Static("", id="sharding_spacer")
             yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
             yield Static(
@@ -94,13 +112,6 @@ class PreviewScreen(Screen):
                 ),
                 id="pipeline_mode",
             )
-            with Horizontal(classes="form-row"):
-                yield Label(tr("Sharded search"))
-                yield Switch(
-                    value=self.job.use_sharded_search and sharding_available,
-                    disabled=not sharding_available,
-                    id="sharded_search",
-                )
             yield Static(id="quota")
             yield Static(id="result")
         with Horizontal(id="preview_actions"):
@@ -162,8 +173,13 @@ class PreviewScreen(Screen):
         if event.input.id == "job_name":
             self._refresh_submit_state()
 
+    @staticmethod
+    def _sharding_status(enabled: bool) -> str:
+        return tr("Sharding enabled" if enabled else "Sharding disabled")
+
     def on_switch_changed(self, event: Switch.Changed) -> None:
         if event.switch.id == "sharded_search":
+            self.query_one("#sharding_status", Input).value = self._sharding_status(event.value)
             enabled = self.job.inferred_run_data_pipeline or event.value
             self.query_one("#pipeline_mode", Static).update(
                 tr("Data pipeline: Run" if enabled else "Data pipeline: Skip")

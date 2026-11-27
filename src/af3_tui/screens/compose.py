@@ -131,7 +131,7 @@ class ComposeScreen(Screen):
     #sequence_field { width: 3fr; min-height: 4; }
     #ent_type, #ent_sequence { width: 1fr; }
     #ent_copies { width: 1fr; height: 5; }
-    #ent_sequence { height: 5; }
+    #ent_sequence, #ent_ccd_code { height: 5; }
     #sequence_error, #copies_error { height: auto; }
     #locked_hint { height: auto; }
     #ccd_version { height: auto; color: $text-muted; }
@@ -169,7 +169,7 @@ class ComposeScreen(Screen):
                 yield Static(tr("Import job file"), id="import_title")
                 yield Static(tr("Format"), id="import_format_label")
                 yield RadioSet(
-                    RadioButton("AlphaFold Server", value=True, id="import_server"),
+                    RadioButton(tr("AlphaFold Server JSON"), value=True, id="import_server"),
                     RadioButton("run_alphafold", id="import_alphafold"),
                     id="import_format",
                 )
@@ -237,9 +237,9 @@ class ComposeScreen(Screen):
                     yield Button(tr("New"), id="btn_add_entity")
                     yield Button(tr("Options"), id="btn_more")
             with Horizontal(id="main_actions", classes="row"):
-                yield Button(tr("Review and Submit"), id="btn_preview")
-                yield Button(tr("Save Draft"), id="btn_save_draft")
                 yield Button(tr("Job Lists"), id="btn_history")
+                yield Button(tr("Save Draft"), id="btn_save_draft")
+                yield Button(tr("Review and Submit"), id="btn_preview")
                 yield Button(tr("Settings"), id="btn_advanced")
                 yield Button(tr("Quit"), id="btn_quit")
 
@@ -521,9 +521,9 @@ class ComposeScreen(Screen):
     def _update_sequence_placeholder(self) -> None:
         entity_type = self._editor_entity_type()
         placeholders = {
-            EntityType.PROTEIN: "Paste sequence or fasta",
-            EntityType.DNA: "5'--3' single strand",
-            EntityType.RNA: "5'--3' single strand",
+            EntityType.PROTEIN: tr("Protein sequence (plain text or FASTA)"),
+            EntityType.DNA: tr("DNA sequence (5′ to 3′)"),
+            EntityType.RNA: tr("RNA sequence (5′ to 3′)"),
         }
         label = placeholders.get(entity_type, "")
         self.query_one("#sequence_label", Label).update(label)
@@ -660,7 +660,7 @@ class ComposeScreen(Screen):
         if entity_type == EntityType.CCD_CODE:
             code = self.query_one("#ent_ccd_code", Input).value.strip().upper()
             name = ccd_name(code) if code else None
-            status.update(name or ("invalid CCD code" if code else ""))
+            status.update(name or (tr("CCD code not found in the local dictionary.") if code else ""))
             status.set_class(bool(code and not name), "error")
 
         self._apply_sequence_lock()
@@ -692,10 +692,10 @@ class ComposeScreen(Screen):
         self.query_one("#ent_sequence", TextArea).read_only = locked
         hint = self.query_one("#locked_hint", Label)
         if locked and ent.entity_type == EntityType.PROTEIN:
-            hint.update("Once you add PTMs and save it, you can’t edit the sequence")
+            hint.update("Saving protein modifications locks sequence editing.")
         elif locked:
             hint.update(
-                "Once you add Modifications and save it, you can’t edit the sequence"
+                "Saving base modifications locks sequence editing."
             )
         else:
             hint.update("")
@@ -776,7 +776,7 @@ class ComposeScreen(Screen):
 
     def _confirm_import_submission(self) -> None:
         if not self._import_jobs:
-            self._set_import_status("No jobs to process", 0)
+            self._set_import_status(tr("No job entries available for import."), 0)
             return
         self.app.push_screen(
             BulkSubmitConfirmScreen(len(self._import_jobs)), self._on_bulk_confirmed
@@ -835,7 +835,7 @@ class ComposeScreen(Screen):
 
     def _submit_imported_jobs(self) -> None:
         if not self._import_jobs:
-            self._set_import_status("No jobs to process", 0)
+            self._set_import_status(tr("No job entries available for import."), 0)
             return
         store = (
             JobStore(root=Path(self.job.jobs_root).expanduser())
@@ -1237,7 +1237,7 @@ class ComposeScreen(Screen):
                 self.notify("Enter a CCD code", severity="warning")
                 return False
             if not ccd_name(entity.ccd_code):
-                self.notify("invalid CCD code", severity="error")
+                self.notify(tr("CCD code not found in the local dictionary."), severity="error")
                 return False
         elif entity.entity_type == EntityType.ION and not entity.ccd_code:
             self.notify("Enter an ion CCD code", severity="warning")

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "af3-tui"
 version = "0.1.0"
-description = "AlphaFold3 terminal UI for Donau (dsub) job submission"
+description = "Independent Donau terminal client for AlphaFold 3 jobs"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [

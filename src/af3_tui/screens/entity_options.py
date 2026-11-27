@@ -61,9 +61,18 @@ ModalScreen { align: center middle; }
 .dialog_row { height: auto; margin-bottom: 1; }
 #ptm_target, #na_mod_target { width: auto; min-width: 10; padding: 0 1; }
 #ptm_choice, #ptm_glycan_root, #na_mod_choice { width: 2fr; }
-#residue_strip { height: 5; margin-bottom: 1; }
-.residue { min-width: 3; width: 3; height: 3; margin: 0; padding: 0; }
-.residue.modified { text-style: bold; }
+#residue_strip { height: 2; margin-bottom: 1; }
+#residue_strip Button.residue {
+    border: none;
+    min-width: 3;
+    width: 3;
+    height: 1;
+    margin: 0 1 0 0;
+    padding: 0;
+}
+#residue_strip Button.residue.modified { text-style: bold; }
+#residue_strip Button.residue.selected { background: $primary; color: $text; }
+#modification_controls { align-vertical: middle; }
 #residue_pager { height: auto; margin-bottom: 1; }
 #residue_pager Static { width: 1fr; padding: 1 0; }
 #ptm_glycan_row { height: auto; margin-bottom: 1; }
@@ -155,10 +164,10 @@ class _ModificationEditorBase(ModalScreen):
                 yield Button("‹", id="residue_prev")
                 yield Static("", id="residue_range")
                 yield Button("›", id="residue_next")
-            with Horizontal(classes="dialog_row"):
+            with Horizontal(id="modification_controls", classes="dialog_row"):
                 yield Static(tr("Select a residue"), id=self._target_id())
                 yield Select([], prompt=tr("Select"), id=self._choice_select_id())
-                yield Button(tr("Remove entity"), id=self._delete_id())
+                yield Button(tr("Remove modification"), id=self._delete_id())
             with Horizontal(classes="dialog_row", id=self._glycan_row_id()):
                 yield Select(glycan_options, prompt=tr("Root sugar"), id="ptm_glycan_root")
             yield ListView(id=self._applied_id())
@@ -185,7 +194,7 @@ class _ModificationEditorBase(ModalScreen):
         self.query_one("#dialog_title", Static).update(tr(self._dialog_title()))
         self.query_one("#dialog_help", Static).update(tr(self._warning()))
         self.query_one(f"#{self._target_id()}", Static).update(tr("Select a residue"))
-        self.query_one(f"#{self._delete_id()}", Button).label = tr("Remove entity")
+        self.query_one(f"#{self._delete_id()}", Button).label = tr("Remove modification")
         self.query_one("#cancel_mods", Button).label = tr("Discard")
         self.query_one("#close_mods", Button).label = tr("Close")
         self.query_one("#save_mods", Button).label = tr("Save changes")
@@ -227,6 +236,7 @@ class _ModificationEditorBase(ModalScreen):
             residue = self.entity.sequence[offset].upper()
             button = Button(residue, id=f"residue-{position}", classes="residue")
             button.disabled = not self._choices_for(residue)
+            button.set_class(position == self._position, "selected")
             if any(
                 self._modification_position(item) == position
                 for item in self.modifications
@@ -249,6 +259,7 @@ class _ModificationEditorBase(ModalScreen):
         for item in self.modifications:
             view.append(ListItem(Label(self._label_for(item))))
         has_any = bool(self.modifications)
+        view.display = has_any
         self.query_one("#save_mods", Button).disabled = not has_any
 
     # ---- interaction ----------------------------------------------------
@@ -276,6 +287,8 @@ class _ModificationEditorBase(ModalScreen):
         if position < 1 or position > self._total():
             return
         self._position = position
+        for button in self.query("#residue_strip Button"):
+            button.set_class(button.id == f"residue-{position}", "selected")
         residue = self.entity.sequence[position - 1].upper()
         self._choices = self._choices_for(residue)
         self.query_one(f"#{self._target_id()}", Static).update(f"{position} {residue}")
@@ -362,7 +375,7 @@ class PtmEditorScreen(_ModificationEditorBase):
         return "Post-Translational Modifications"
 
     def _warning(self) -> str:
-        return "Once you add PTMs and save it, you can’t edit the sequence"
+        return "Saving protein modifications locks sequence editing."
 
     def _choices_for(self, residue: str) -> List[ModificationChoice]:
         return protein_choices(residue)
@@ -389,7 +402,7 @@ class NucleicAcidModificationEditorScreen(_ModificationEditorBase):
         return "Modifications"
 
     def _warning(self) -> str:
-        return "Once you add Modifications and save it, you can’t edit the sequence"
+        return "Saving base modifications locks sequence editing."
 
     def _choices_for(self, residue: str) -> List[ModificationChoice]:
         if self.entity.entity_type == EntityType.RNA:
@@ -435,7 +448,7 @@ class CustomMsaEditorScreen(ModalScreen):
                     id="msa_internal",
                 ),
                 RadioButton(
-                    tr("Provide paired and unpaired A3M files"),
+                    tr("Use local A3M files"),
                     value=self._upload_mode(),
                     id="msa_upload",
                 ),
@@ -466,7 +479,7 @@ class CustomMsaEditorScreen(ModalScreen):
         self.entity = entity
         self.query_one("#dialog_title", Static).update(tr("Load MSA files"))
         self.query_one("#msa_internal", RadioButton).label = tr("Build MSA during the data pipeline")
-        self.query_one("#msa_upload", RadioButton).label = tr("Provide paired and unpaired A3M files")
+        self.query_one("#msa_upload", RadioButton).label = tr("Use local A3M files")
         self.query_one("#save_msa", Button).label = tr("Save changes")
         self.query_one("#cancel_msa", Button).label = tr("Discard")
         self.query_one("#close_msa", Button).label = tr("Close")
@@ -575,7 +588,7 @@ class CustomMsaEditorScreen(ModalScreen):
 
 
 class TemplateSettingsScreen(ModalScreen):
-    """Template settings with the four Server radio options."""
+    """Configure how the job obtains structural templates."""
 
     CSS = _EDITOR_CSS
 

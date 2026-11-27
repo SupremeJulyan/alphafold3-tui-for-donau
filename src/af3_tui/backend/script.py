@@ -84,7 +84,7 @@ def render_job_run_sh(
     prepare_msa = ""
     if spec.use_sharded_search:
         if not spec.can_use_sharded_search:
-            raise ValueError("No protein chains with automatic MSA search")
+            raise ValueError("No protein or RNA chains with automatic MSA search")
         db_dirs = [
             arg.partition("=")[2] for arg in cli_args if arg.startswith("--db_dir=")
         ]
@@ -92,12 +92,16 @@ def render_job_run_sh(
             raise ValueError("Sharded search requires database directories")
         source_json = Path(json_path)
         prepared_json = str(source_json.parent / "sharded" / source_json.name)
-        shards = project_root() / "resources/public_databases_shards"
+        shard_count = 72
+        shards = project_root() / f"resources/public_databases_shards_{shard_count}"
         command = [
             "python3", str(templates_dir() / "prepare_sharded_msa.py"),
             "--input", json_path, "--output", prepared_json,
-            "--shards", str(shards), "--cpus", "576",
+            "--shards", str(shards), "--shard-count", str(shard_count), "--cpus", "576",
         ]
+        for arg in cli_args:
+            if arg.startswith("--nhmmer_n_cpu="):
+                command.extend(["--nhmmer-cpus", arg.partition("=")[2]])
         for db_dir in db_dirs:
             command.extend(["--db-dir", db_dir])
         prepare_msa = " ".join(quote(part) for part in command) + " || exit $?"

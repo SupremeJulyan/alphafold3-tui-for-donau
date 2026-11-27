@@ -2,11 +2,15 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from heapq import merge
+from itertools import islice
 import json
 import os
 import re
 from pathlib import Path
 import shutil
+import string
 import subprocess
 import tempfile
 from time import perf_counter
@@ -19,6 +23,12 @@ UNIPROT = "uniprot_all_2021_04.fa"
 MGY = "mgy_clusters_2022_05.fa"
 SHARDED_PROTEIN_DATABASES = (UNIREF, MGY, UNIPROT)
 UNPAIRED = (UNIREF, "bfd-first_non_consensus_sequences.fasta", MGY)
+RNA_DATABASES = (
+    "rfam_14_9_clust_seq_id_90_cov_80_rep_seq.fasta",
+    "rnacentral_active_seq_id_90_cov_80_linclust.fasta",
+    "nt_rna_2023_02_23_clust_seq_id_90_cov_80_rep_seq.fasta",
+)
+RNA_HIT_LIMIT = 9999
 
 
 def read_stockholm(path, sequence):
@@ -60,23 +70,30 @@ def search(binary, query, sequence, database, output, cpus, z=None):
     return list(read_stockholm(output, sequence)) if output.exists() else []
 
 
+def read_shards(directory, name, count):
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if int(manifest["shard_count"]) != count or manifest["shard_prefix"] != name:
+        raise ValueError(f"Invalid shard manifest in {directory}")
+    parts = [directory / f"{name}-{index:05d}-of-{count:05d}" for index in range(count)]
+    if any(not part.is_file() for part in parts):
+        raise ValueError(f"Expected {count} FASTA shards in {directory}")
+    return manifest, parts
+
+
 def search_database(args, binary, query, sequence, work, name):
     print(f"Preparing MSA from {name}", flush=True)
-    directory = args.shards / f"{name}.shards64"
+    directory = args.shards / f"{name}.shards{args.shard_count}"
     if not directory.is_dir():
         roots = [args.shards.parent / "public_databases", *args.db_dir]
         database = next((root / name for root in roots if (root / name).is_file()), None)
         if database is None:
             raise FileNotFoundError(name)
         return search(binary, query, sequence, database, work / name, min(8, args.cpus - 1))
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    count = int(manifest["shard_count"])
+    count = args.shard_count
+    manifest, parts = read_shards(directory, name, count)
     z = int(manifest["sequence_count_z_value"])
-    if count != 64 or z <= 0 or manifest["shard_prefix"] != name:
+    if z <= 0:
         raise ValueError(f"Invalid shard manifest in {directory}")
-    parts = sorted(directory.glob(f"{name}-*-of-{count:05d}"))
-    if len(parts) != count or any(not part.is_file() for part in parts):
-        raise ValueError(f"Expected {count} FASTA shards in {directory}")
     workers = min(count, args.cpus // (SHARD_CPUS + 1))
     started = perf_counter()
     status = "failed"
@@ -92,6 +109,131 @@ def search_database(args, binary, query, sequence, work, name):
     finally:
         elapsed = perf_counter() - started
         print(f"Sharded search {status}: {name} ({count} shards) in {elapsed:.2f}s", flush=True)
+
+
+def count_nucleotides(path):
+    """Count FASTA residues without counting headers or line wrapping."""
+    headers = re.compile(rb"\n>[^\n]*")
+    total = 0
+    with path.open("rb") as fasta:
+        while block := fasta.read(4 * 1024 * 1024):
+            block += fasta.readline()
+            total += len(headers.sub(b"", b"\n" + block).translate(None, b" \t\r\n\v\f"))
+    return total
+
+
+@lru_cache(maxsize=None)
+def rna_database_size(parts, workers):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return sum(pool.map(count_nucleotides, parts))
+
+
+def rna_hits(binary, query, sequence, database, work, cpus, megabases=None):
+    output = work / f"{database.name}.sto"
+    table = output.with_suffix(".tbl")
+    command = [
+        binary, "--rna", "--cpu", str(cpus), "--noali", "-o", os.devnull,
+        "-E", "0.001", "--F3", "0.02" if len(sequence) < 50 else "1e-5",
+        "-A", str(output), "--tblout", str(table),
+    ]
+    if megabases is not None:
+        command.extend(["-Z", str(megabases)])
+    subprocess.run([*command, str(query), str(database)], check=True)
+    if not output.exists():
+        return []
+
+    rows = {}
+    with output.open(encoding="utf-8") as alignment:
+        for line in alignment:
+            if line.startswith(("#", "//")) or not line.strip():
+                continue
+            name, residues = line.split()
+            rows.setdefault(name, []).append(residues)
+    hits = []
+    with table.open(encoding="utf-8") as scores:
+        for line in scores:
+            if line.startswith("#") or not line.strip():
+                continue
+            fields = line.split()
+            name = f"{fields[0]}/{fields[6]}-{fields[7]}"
+            if name in rows:
+                residues = "".join(rows.pop(name)).replace("-", "").replace(".", "").upper()
+                hits.append((float(fields[12]), -float(fields[13]), name, residues))
+    if rows:
+        raise ValueError(f"Nhmmer alignment rows missing from hit table: {output}")
+    hits.sort()
+    return hits[:RNA_HIT_LIMIT]
+
+
+def search_rna_database(args, binary, query, sequence, work, name):
+    directory = args.shards / f"{name}.shards{args.shard_count}"
+    threads = min(args.nhmmer_cpus, args.cpus - 1)
+    if not directory.is_dir():
+        roots = [*args.db_dir, args.shards.parent / "public_databases"]
+        database = next((root / name for root in roots if (root / name).is_file()), None)
+        if database is None:
+            raise FileNotFoundError(name)
+        return rna_hits(binary, query, sequence, database, work, threads)
+
+    manifest, parts = read_shards(directory, name, args.shard_count)
+    workers = min(len(parts), args.cpus // (threads + 1))
+    bases = manifest.get("nucleotide_count")
+    if bases is None:
+        bases = rna_database_size(tuple(parts), workers)
+    if bases <= 0:
+        raise ValueError(f"Invalid nucleotide count in {directory}")
+    print(f"Preparing RNA MSA from {name} ({len(parts)} shards, {workers} concurrent)", flush=True)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = [
+            pool.submit(rna_hits, binary, query, sequence, part, work, threads, bases / 1e6)
+            for part in parts
+        ]
+        return list(islice(merge(*(job.result() for job in jobs)), RNA_HIT_LIMIT))
+
+
+def prepare_rna_msa(args, query, sequence, work):
+    nhmmer, hmmbuild, hmmalign = (find_binary(name) for name in ("nhmmer", "hmmbuild", "hmmalign"))
+    hits = []
+    for database in RNA_DATABASES:
+        hits.extend(search_rna_database(args, nhmmer, query, sequence, work, database))
+    if not hits:
+        return f">query\n{sequence}\n"
+
+    sequences = work / "rna_hits.fasta"
+    profile = work / "rna_query.hmm"
+    aligned = work / "rna_hits.a2m"
+    sequences.write_text("".join(
+        f">hit_{index}\n{residues}\n" for index, (_, _, _, residues) in enumerate(hits)
+    ), encoding="ascii")
+    subprocess.run([hmmbuild, "--rna", "--informat", "afa", str(profile), str(query)],
+                   stdout=subprocess.DEVNULL, check=True)
+    subprocess.run([hmmalign, "--outformat", "A2M", "-o", str(aligned), str(profile), str(sequences)],
+                   check=True)
+    entries = aligned.read_text(encoding="ascii").split(">")[1:]
+    rows = {}
+    for entry in entries:
+        identifier, *lines = entry.splitlines()
+        rows[identifier.split()[0]] = "".join(lines).replace(".", "")
+    # AF3 treats alignments differing only in insertions as duplicates.
+    remove_insertions = str.maketrans("", "", string.ascii_lowercase)
+    seen = {sequence}
+    lines = [">query", sequence]
+    for index, (_, _, name, _) in enumerate(hits):
+        alignment = rows[f"hit_{index}"]
+        key = alignment.translate(remove_insertions)
+        if len(key) != len(sequence):
+            raise ValueError(f"Invalid RNA alignment width for {name}")
+        if key not in seen:
+            seen.add(key)
+            lines.extend([f">{name}", alignment])
+    return "\n".join(lines) + "\n"
+
+
+def find_binary(name):
+    binary = os.environ.get(f"{name.upper()}_BINARY_PATH") or shutil.which(name)
+    if not binary:
+        raise FileNotFoundError(f"{name} is missing from the loaded AF3 environment")
+    return binary
 
 
 def a3m(sequence, hits, deduplicate_sequences):
@@ -151,9 +293,13 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--shards", type=Path, required=True)
+    parser.add_argument("--shard-count", type=int, default=64)
     parser.add_argument("--db-dir", type=Path, action="append", required=True)
     parser.add_argument("--cpus", type=int, required=True)
+    parser.add_argument("--nhmmer-cpus", type=int, default=8)
     args = parser.parse_args()
+    if args.shard_count < 1 or args.nhmmer_cpus < 1:
+        parser.error("shard count and nhmmer CPUs must be positive")
     try:
         bind_search_socket()
     except (OSError, ValueError) as exc:
@@ -161,14 +307,21 @@ def main():
     args.cpus = min(args.cpus, len(os.sched_getaffinity(0)))
     if args.cpus < SHARD_CPUS + 1:
         parser.error(f"shard preparation requires at least {SHARD_CPUS + 1} CPUs")
-    binary = os.environ.get("JACKHMMER_BINARY_PATH") or shutil.which("jackhmmer")
-    if not binary:
-        parser.error("jackhmmer is missing from the loaded AF3 environment")
-
     data = json.loads(args.input.read_text(encoding="utf-8"))
     cache = {}
+    rna_cache = {}
     with tempfile.TemporaryDirectory(prefix="af3-shards-") as temp:
         for item in data["sequences"]:
+            rna = item.get("rna")
+            if rna is not None and all(rna.get(key) is None for key in ("unpairedMsa", "unpairedMsaPath")):
+                sequence = rna["sequence"]
+                if sequence not in rna_cache:
+                    with tempfile.TemporaryDirectory(dir=temp) as directory:
+                        work = Path(directory)
+                        query = work / "query.fa"
+                        query.write_text(f">query\n{sequence}\n", encoding="ascii")
+                        rna_cache[sequence] = prepare_rna_msa(args, query, sequence, work)
+                rna["unpairedMsa"] = rna_cache[sequence]
             protein = item.get("protein")
             if protein is None:
                 continue
@@ -182,14 +335,15 @@ def main():
                     work = Path(directory)
                     query = work / "query.fa"
                     query.write_text(f">query\n{sequence}\n", encoding="ascii")
+                    binary = find_binary("jackhmmer")
                     unpaired = []
                     for name in UNPAIRED:
                         unpaired.extend(search_database(args, binary, query, sequence, work, name))
                     paired = search_database(args, binary, query, sequence, work, UNIPROT)
                     cache[sequence] = a3m(sequence, unpaired, True), a3m(sequence, paired, False)
             protein["unpairedMsa"], protein["pairedMsa"] = cache[sequence]
-    if not cache:
-        parser.error("no protein chains with automatic MSA search")
+    if not cache and not rna_cache:
+        parser.error("no protein or RNA chains with automatic MSA search")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for item in data["sequences"]:
         for entity in item.values():

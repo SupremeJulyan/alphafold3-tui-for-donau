@@ -54,19 +54,18 @@ def sequence_error(entity_type: EntityType, sequence: str) -> Optional[str]:
     if entity_type == EntityType.PROTEIN:
         if set(sequence) - PROTEIN_ALLOWED:
             return (
-                "Invalid character. The sequence must consist only of letters except "
-                "B, J, O, U, X, Z. To highlight invalid characters click outside the edit box."
+                "Use standard amino acid letters (exclude B, J, O, U, X, and Z)."
             )
     elif entity_type == EntityType.DNA:
         if set(sequence) - DNA_ALLOWED:
-            return "Invalid character. Allowed characters: A, C, G, T"
+            return "DNA sequences use A, C, G, and T."
     elif entity_type == EntityType.RNA:
         if set(sequence) - RNA_ALLOWED:
-            return "Invalid character. Allowed characters: A, C, G, U"
+            return "RNA sequences use A, C, G, and U."
     else:
         return None
     if 0 < len(sequence) < MIN_POLYMER_LENGTH:
-        return f"Entry under {MIN_POLYMER_LENGTH} amino acids"
+        return f"Enter at least {MIN_POLYMER_LENGTH} amino acids"
     return None
 
 
@@ -215,12 +214,14 @@ class JobSpec(BaseModel):
     @property
     def can_use_sharded_search(self) -> bool:
         return any(
-            entity.entity_type == EntityType.PROTEIN
-            and bool(entity.sequence)
-            and all(value is None for value in (
-                entity.unpaired_msa, entity.paired_msa,
-                entity.unpaired_msa_path, entity.paired_msa_path,
-            ))
+            bool(entity.sequence)
+            and entity.entity_type in (EntityType.PROTEIN, EntityType.RNA)
+            and entity.unpaired_msa is None
+            and entity.unpaired_msa_path is None
+            and (
+                entity.entity_type == EntityType.RNA
+                or (entity.paired_msa is None and entity.paired_msa_path is None)
+            )
             for entity in self.entities
         )
 

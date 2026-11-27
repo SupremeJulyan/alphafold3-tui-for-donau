@@ -1,8 +1,8 @@
-# AlphaFold3 TUI for Donau
+# af3-tui for Donau
 
-Terminal UI that mirrors [AlphaFold Server](https://alphafoldserver.com/) workflow
-and submits inference jobs to Donau via `dsub`, using the same shape as
-`job_run.sh` + `run_alphafold`.
+An independent terminal client for submitting AlphaFold 3 jobs to Donau via
+`dsub`. It can import AlphaFold Server job JSON. This project has no affiliation
+with or endorsement from Google DeepMind.
 
 ## Install
 

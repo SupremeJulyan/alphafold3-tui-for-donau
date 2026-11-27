@@ -195,8 +195,9 @@ class HistoryScreen(Screen):
         self.action_refresh()
         self._sync_donau_statuses()
         self.set_interval(5, self._sync_donau_statuses)
-        self.set_interval(1, self._update_elapsed_rows)
         self.set_interval(5, self._refresh_selected_detail)
+        self._spinner_frame = 0
+        self.set_interval(0.15, self._animate_running_rows)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "history_search":
@@ -342,6 +343,18 @@ class HistoryScreen(Screen):
 
     def _elapsed_seconds(self, meta: dict) -> int | None:
         status = self._category(str(meta.get("status", "")))
+        if status in {"completed", "failed"}:
+            path = self._stdout_path(meta)
+            if path is not None:
+                try:
+                    tail = self._tail_file(path, line_count=500)
+                except OSError:
+                    pass
+                else:
+                    for line in reversed(tail.splitlines()):
+                        match = re.fullmatch(r"real[ \t]+([0-9]+(?:\.[0-9]+)?)", line.strip())
+                        if match:
+                            return int(match[1].split(".", 1)[0])
         wallclock = meta.get("job_wallclock_duration")
         if status in {"completed", "failed"} and wallclock is not None:
             try:
@@ -376,21 +389,17 @@ class HistoryScreen(Screen):
             "examples": "Example",
         }
         status_label = tr(labels.get(category, status.replace("_", " ").title() or "Unknown"))
-        if category in {"in_progress", "completed", "failed"}:
+        if category == "in_progress":
+            elapsed_label = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[getattr(self, "_spinner_frame", 0)]
+            if not meta.get("scheduler_start_time") and (
+                status.lower() in {"submitted", "queued", "waiting", "pending"}
+                or str(meta.get("donau_state", "")).upper()
+                in {"SUBMITTED", "PENDING", "WAITING", "QUEUED", "SUSPENDED"}
+            ):
+                elapsed_label = "Waiting"
+        elif category in {"completed", "failed"}:
             elapsed = self._elapsed_seconds(meta)
-            if elapsed is None:
-                waiting_states = {"SUBMITTED", "PENDING", "WAITING", "QUEUED", "SUSPENDED"}
-                waiting = (
-                    not meta.get("scheduler_start_time")
-                    and category == "in_progress"
-                    and (
-                        status.lower() in {"submitted", "queued", "waiting", "pending"}
-                        or str(meta.get("donau_state", "")).upper() in waiting_states
-                    )
-                )
-                elapsed_label = "Waiting" if waiting else "—"
-            else:
-                elapsed_label = self._format_duration(elapsed)
+            elapsed_label = self._format_duration(elapsed) if elapsed is not None else "—"
         else:
             elapsed_label = "—"
         job_id = meta.get("dsub_job_id") or meta.get("job_id", "?")
@@ -617,14 +626,11 @@ class HistoryScreen(Screen):
             return
         if category == "in_progress":
             state = str(meta.get("donau_state") or meta.get("status") or "unknown").upper()
-            elapsed = self._elapsed_seconds(meta)
-            runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("running")
             job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
             result.update(
                 f"[bold yellow]{job_id} JOB RUNNING[/bold yellow] · "
-                f"[bold]Donau state:[/bold] {state}\n"
-                f"[bold]Elapsed:[/bold] {runtime}"
+                f"[bold]Donau state:[/bold] {state}"
             )
             return
         if category == "saved_draft":
@@ -642,9 +648,12 @@ class HistoryScreen(Screen):
         if meta is not None and self._category(str(meta.get("status", ""))) in {"in_progress", "completed"}:
             self._render_detail(meta)
 
-    def _update_elapsed_rows(self) -> None:
+    def _animate_running_rows(self) -> None:
+        self._spinner_frame = (self._spinner_frame + 1) % 10
         lv = self.query_one("#job_list", ListView)
         for item, meta in zip(lv.children, self._metas):
+            if self._category(str(meta.get("status", ""))) != "in_progress":
+                continue
             label = next(iter(item.query(Label)), None)
             if label is None:
                 continue
@@ -909,7 +918,7 @@ class HistoryScreen(Screen):
             self.app.copy_to_clipboard(str(archive_path))
         except Exception:
             pass
-        self.notify(f"Exported AlphaFold Server archive: {archive_path}")
+        self.notify(f"Exported AlphaFold Server-compatible archive: {archive_path}")
 
     def _rename(self) -> None:
         meta = self._selected_meta()
