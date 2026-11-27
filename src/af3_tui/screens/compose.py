@@ -318,6 +318,7 @@ class ComposeScreen(Screen):
         self.job.entities = [entity.model_copy(deep=True) for entity in spec.entities]
         self.job.model_seeds = list(spec.model_seeds)
         self.job.run_inference = spec.run_inference
+        self.job.af3_version = spec.af3_version
         self.job.use_sharded_search = spec.use_sharded_search
         self.job.flag_overrides = dict(spec.flag_overrides)
         self.job.dsub = spec.dsub.model_copy(deep=True)
@@ -432,7 +433,7 @@ class ComposeScreen(Screen):
         self._update_more_options()
         self._refresh_validation()
 
-    def _existing_entity_options(self, entity_type: EntityType) -> Dict[str, Any]:
+    def _existing_entity_options(self, entity_type: EntityType, sequence: str) -> Dict[str, Any]:
         if (
             self._adding_new_entity
             or self._selected is None
@@ -440,13 +441,16 @@ class ComposeScreen(Screen):
         ):
             return {}
         current = self.job.entities[self._selected]
-        if current.entity_type != entity_type:
+        if current.entity_type != entity_type or current.sequence != sequence:
             return {}
         return {
             "unpaired_msa": current.unpaired_msa,
             "paired_msa": current.paired_msa,
+            "unpaired_msa_path": current.unpaired_msa_path,
+            "paired_msa_path": current.paired_msa_path,
             "modifications": current.modifications,
             "templates": current.templates,
+            "prepared_search_query": current.prepared_search_query,
         }
 
     def _editor_entity_type(self) -> EntityType:
@@ -462,14 +466,14 @@ class ComposeScreen(Screen):
             copies = 0
         if copies < 1:
             raise ValueError("Below 1")
-        seq = self.query_one("#ent_sequence", TextArea).text
+        sequence = self._editor_sequence()
         smiles = self.query_one("#ent_smiles", Input).value.strip()
         ccd_val = self.query_one("#ent_ccd", Select).value
         ion_val = self.query_one("#ent_ion", Select).value
         ccd_code = self.query_one("#ent_ccd_code", Input).value.strip()
         ccd = ccd_val if isinstance(ccd_val, str) else ""
         ion = ion_val if isinstance(ion_val, str) else ""
-        extra = self._existing_entity_options(entity_type)
+        extra = self._existing_entity_options(entity_type, sequence)
         if entity_type == EntityType.ION:
             return EntitySpec(
                 entity_type=entity_type, ccd_code=ion, copies=copies, **extra
@@ -486,9 +490,6 @@ class ComposeScreen(Screen):
                 copies=copies,
                 **extra,
             )
-        # polymer: strip FASTA header if single entry pasted
-        entries = parse_fasta(seq)
-        sequence = entries[0][1] if entries else ""
         return EntitySpec(
             entity_type=entity_type,
             sequence=sequence,
@@ -1034,7 +1035,10 @@ class ComposeScreen(Screen):
         entity = self.job.entities[self._selected]
         entity.unpaired_msa = None
         entity.paired_msa = None
+        entity.unpaired_msa_path = None
+        entity.paired_msa_path = None
         entity.templates = None
+        entity.prepared_search_query = None
         entity.modifications.clear()
         self.job.flag_overrides.pop("max_template_date", None)
         self._load_editor(self._selected)
@@ -1202,12 +1206,7 @@ class ComposeScreen(Screen):
             return False
         if not self._validate_entity(entity):
             return False
-        current = self.job.entities[self._selected]
-        current.entity_type = entity.entity_type
-        current.sequence = entity.sequence
-        current.copies = entity.copies
-        current.ccd_code = entity.ccd_code
-        current.smiles = entity.smiles
+        self.job.entities[self._selected] = entity
         self._update_list_item(self._selected)
         return True
 
@@ -1306,19 +1305,36 @@ class ComposeScreen(Screen):
         self.notify("Cleared entities")
 
     def action_preview(self) -> None:
-        if not self._commit_job_editor():
-            return
-        model_seeds = self.job.model_seeds
         try:
-            build_af3_dict(self.job)
+            entity = self._read_editor()
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+
+        spec = self.job.model_copy(deep=True)
+        editing_existing = self._selected is not None and not self._adding_new_entity
+        if editing_existing or self._entity_has_input(entity):
+            if not self._validate_entity(entity):
+                return
+            if editing_existing:
+                spec.entities[self._selected] = entity
+            else:
+                spec.entities.append(entity)
+        if not spec.entities:
+            return
+
+        spec.discard_stale_search_results()
+        model_seeds = spec.model_seeds
+        try:
+            build_af3_dict(spec)
         except ValueError as exc:
             self.notify(str(exc), severity="error")
             return
         finally:
-            self.job.model_seeds = model_seeds
+            spec.model_seeds = model_seeds
         from af3_tui.screens.preview import PreviewScreen
 
-        self.app.push_screen(PreviewScreen(self.job))
+        self.app.push_screen(PreviewScreen(spec))
 
     def action_history(self) -> None:
         if not self._commit_selected_editor():

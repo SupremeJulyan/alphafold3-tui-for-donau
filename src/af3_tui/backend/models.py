@@ -124,6 +124,7 @@ class EntitySpec(BaseModel):
     modifications: List[Union[ProteinModification, NucleicAcidModification]] = Field(default_factory=list)
     # None uses automatic template search; [] explicitly disables templates.
     templates: Optional[List[TemplateSpec]] = None
+    prepared_search_query: Optional[tuple[EntityType, str]] = None
 
     @property
     def has_unpaired_msa(self) -> bool:
@@ -267,6 +268,21 @@ class JobSpec(BaseModel):
             )
             for entity in self.entities
         )
+
+    def discard_stale_search_results(self) -> None:
+        for index, entity in enumerate(self.entities):
+            if entity.prepared_search_query is None:
+                continue
+            if entity.prepared_search_query == (entity.entity_type, entity.sequence):
+                continue
+            self.entities[index] = entity.model_copy(update={
+                "unpaired_msa": None,
+                "paired_msa": None,
+                "unpaired_msa_path": None,
+                "paired_msa_path": None,
+                "templates": None,
+                "prepared_search_query": None,
+            })
 
     def ensure_seed(self) -> None:
         if not self.model_seeds:

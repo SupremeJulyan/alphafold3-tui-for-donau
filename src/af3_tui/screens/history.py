@@ -17,6 +17,7 @@ from rich.table import Table
 
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.exporter import export_server_archive
+from af3_tui.backend.json_builder import import_any_json
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
 from af3_tui.i18n import tr
@@ -893,6 +894,47 @@ class HistoryScreen(Screen):
         self.action_refresh()
         self.notify(tr("Removed {job_label} from history. Files were kept.", job_label=job_label))
 
+    def _clone_spec(self, meta: dict) -> JobSpec:
+        cloned = JobSpec.model_validate(meta["spec"])
+        if (
+            self._category(str(meta.get("status", ""))) == "completed"
+            and cloned.inferred_run_data_pipeline
+        ):
+            output_path = self._output_data_path(meta)
+            if output_path is None and meta.get("preparation_dsub_job_id"):
+                preparation_id = str(meta["preparation_dsub_job_id"])
+                for candidate in self.store.list_jobs(include_hidden=True):
+                    if (
+                        str(candidate.get("dsub_job_id")) == preparation_id
+                        and (candidate.get("spec") or {}).get("run_inference") is False
+                    ):
+                        output_path = self._output_data_path(candidate)
+                        break
+            if output_path is not None:
+                prepared = import_any_json(output_path)
+                if not prepared.entities:
+                    raise ValueError(f"No entities in prepared JSON: {output_path}")
+                for entity in prepared.entities:
+                    if entity.entity_type in (EntityType.PROTEIN, EntityType.RNA):
+                        entity.prepared_search_query = (entity.entity_type, entity.sequence)
+                cloned.entities = prepared.entities
+                if not cloned.model_seeds:
+                    cloned.model_seeds = prepared.model_seeds
+        if not cloned.model_seeds:
+            json_path = (meta.get("paths") or {}).get("json")
+            if json_path:
+                try:
+                    with Path(json_path).open("r", encoding="utf-8") as stream:
+                        input_data = json.load(stream)
+                    seeds = input_data.get("modelSeeds")
+                    if isinstance(seeds, list) and all(
+                        isinstance(seed, int) and not isinstance(seed, bool) for seed in seeds
+                    ):
+                        cloned.model_seeds = seeds
+                except (OSError, json.JSONDecodeError):
+                    pass
+        return cloned
+
     def _clone(self) -> None:
         from af3_tui.screens.compose import ComposeScreen
 
@@ -915,20 +957,11 @@ class HistoryScreen(Screen):
         if compose is None:
             self.notify("Compose screen is not open", severity="warning")
             return
-        cloned = JobSpec.model_validate(spec_data)
-        if not cloned.model_seeds:
-            json_path = (meta.get("paths") or {}).get("json")
-            if json_path:
-                try:
-                    with Path(json_path).open("r", encoding="utf-8") as stream:
-                        input_data = json.load(stream)
-                    seeds = input_data.get("modelSeeds")
-                    if isinstance(seeds, list) and all(
-                        isinstance(seed, int) and not isinstance(seed, bool) for seed in seeds
-                    ):
-                        cloned.model_seeds = seeds
-                except (OSError, json.JSONDecodeError):
-                    pass
+        try:
+            cloned = self._clone_spec(meta)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.notify(f"Could not prepare job: {exc}", severity="error")
+            return
         compose.load_spec(cloned)
         self.notify(f"Cloned {cloned.name} into Compose")
         while self.app.screen is not compose:

@@ -142,6 +142,8 @@ class DsubSubmitter:
                 message="No entities to submit",
             )
 
+        spec = spec.model_copy(update={"entities": list(spec.entities)})
+        spec.discard_stale_search_results()
         for index, entity in enumerate(spec.entities, start=1):
             if (
                 entity.entity_type == EntityType.PROTEIN
