@@ -586,7 +586,7 @@ class ComposeScreen(Screen):
             self._draft_save_timer.stop()
         self._draft_save_timer = self.set_timer(0.4, self._persist_current_draft)
 
-    def _persist_current_draft(self) -> None:
+    def _persist_current_draft(self) -> bool:
         self._draft_save_timer = None
         spec = self.job.model_copy(deep=True)
         try:
@@ -606,7 +606,8 @@ class ComposeScreen(Screen):
             root = Path(spec.jobs_root).expanduser() if spec.jobs_root else None
             JobStore(root=root).save_current_draft(spec)
         except (OSError, ValueError, TypeError):
-            return
+            return False
+        return True
 
     def _refresh_quota(self) -> None:
         try:
@@ -1046,6 +1047,7 @@ class ComposeScreen(Screen):
         entity.modifications.clear()
         self.job.flag_overrides.pop("max_template_date", None)
         self._load_editor(self._selected)
+        self._save_current_draft_now()
         self.notify("Entity options cleared")
 
     def _set_more_menu_visible(self, visible: bool) -> None:
@@ -1083,15 +1085,19 @@ class ComposeScreen(Screen):
             # Rebind before making the cached modal visible, so fields from the
             # previously selected entity are never shown or saved for this one.
             screen.load_entity(entity, **extra)
-            self.app.push_screen(name)
+            self.app.push_screen(name, self._on_entity_options_closed)
         else:
             self.app.install_screen(screen_cls(entity), name)
             screen = self.app.get_screen(name)
-            self.app.push_screen(name)
+            self.app.push_screen(name, self._on_entity_options_closed)
             if extra:
                 self.app.call_after_refresh(
                     partial(screen.load_entity, entity, **extra)
                 )
+
+    def _on_entity_options_closed(self, saved: bool | None) -> None:
+        if saved:
+            self._save_current_draft_now()
 
     def _reverse_complement_dna(self) -> None:
         if self.query_one("#ent_type", Select).value != EntityType.DNA:
@@ -1174,6 +1180,7 @@ class ComposeScreen(Screen):
         self._update_list_item(target)
         self.query_one("#entity_list", ListView).index = target
         self._load_editor(target)
+        self._save_current_draft_now()
         self.notify("Entity order updated")
 
     def _remove_selected(self) -> None:
@@ -1190,6 +1197,13 @@ class ComposeScreen(Screen):
             self._load_editor(self._selected)
         else:
             self._reset_editor()
+        self._save_current_draft_now()
+
+    def _save_current_draft_now(self) -> None:
+        if self._draft_save_timer is not None:
+            self._draft_save_timer.stop()
+        if not self._persist_current_draft():
+            self.notify("Could not update current draft.", severity="warning")
 
     def _commit_selected_editor(self) -> bool:
         if self._selected is None:

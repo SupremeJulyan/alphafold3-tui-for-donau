@@ -145,7 +145,9 @@ def test_preview_reenables_search_after_editing_a_prepared_sequence(tmp_path):
             await pilot.pause()
             restored_preview = app.screen
             assert isinstance(restored_preview, PreviewScreen)
-            assert restored_preview.query_one("#sharded_search", Switch).disabled
+            assert not list(restored_preview.query("#sharded_search"))
+            assert restored_preview._apply_submission_fields()
+            assert not restored_preview.job.use_sharded_search
             assert not restored_preview.job.inferred_run_data_pipeline
             assert restored_preview.job.entities[0] == prepared
 
@@ -229,3 +231,85 @@ def test_history_filters_snapshot_without_reloading_metadata(tmp_path, monkeypat
         assert len(reads) == 3
 
     asyncio.run(check_history())
+
+
+def test_moving_and_deleting_entities_updates_current_draft_immediately(tmp_path):
+    import asyncio
+
+    from textual.app import App
+
+    from af3_tui.backend.models import EntitySpec, EntityType
+    from af3_tui.backend.store import JobStore
+    from af3_tui.screens.compose import ComposeScreen
+
+    async def check_draft():
+        store = JobStore(root=tmp_path)
+        spec = JobSpec(
+            jobs_root=str(tmp_path),
+            entities=[
+                EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE"),
+                EntitySpec(entity_type=EntityType.RNA, sequence="ACGU"),
+            ],
+        )
+        store.save_current_draft(spec)
+        app = App()
+        async with app.run_test(size=(120, 45)):
+            compose = ComposeScreen(spec)
+            await app.push_screen(compose)
+            compose.action_move_entity_down()
+            assert [item.sequence for item in store.load_current_draft().entities] == ["ACGU", "ACDE"]
+            compose.action_move_entity_up()
+            assert [item.sequence for item in store.load_current_draft().entities] == ["ACDE", "ACGU"]
+            compose.action_delete_current()
+            assert [item.sequence for item in store.load_current_draft().entities] == ["ACGU"]
+            compose.action_delete_current()
+            assert store.load_current_draft().entities == []
+
+    asyncio.run(check_draft())
+
+
+def test_confirmed_entity_options_are_saved_in_current_draft(tmp_path):
+    import asyncio
+
+    from textual.app import App
+    from textual.widgets import Input
+
+    from af3_tui.backend.models import EntitySpec, EntityType
+    from af3_tui.backend.store import JobStore
+    from af3_tui.screens.compose import ComposeScreen
+    from af3_tui.screens.entity_options import CustomMsaEditorScreen
+
+    async def check_options():
+        store = JobStore(root=tmp_path)
+        msa_path = tmp_path / "unpaired.a3m"
+        msa_path.write_text(">query\nACDE\n", encoding="utf-8")
+        spec = JobSpec(
+            jobs_root=str(tmp_path),
+            entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")],
+        )
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            compose = ComposeScreen(spec)
+            await app.push_screen(compose)
+            entity = compose.job.entities[0]
+            compose._open_entity_editor("custom-msa", CustomMsaEditorScreen, entity)
+            await pilot.pause()
+            modal = app.screen
+            await pilot.click("#msa_upload")
+            modal.query_one("#msa_unpaired_path", Input).value = str(msa_path)
+            modal.action_save_changes()
+            await pilot.pause()
+            saved = store.load_current_draft().entities[0]
+            assert saved.unpaired_msa == ">query\nACDE\n"
+            assert saved.unpaired_msa_path == str(msa_path)
+
+            compose._open_entity_editor("custom-msa", CustomMsaEditorScreen, entity)
+            await pilot.pause()
+            app.screen.query_one("#msa_unpaired_path", Input).value = ""
+            await pilot.click("#cancel_msa")
+            assert store.load_current_draft().entities[0] == saved
+
+            compose._clear_current_options()
+            assert not store.load_current_draft().entities[0].has_unpaired_msa
+
+    asyncio.run(check_options())

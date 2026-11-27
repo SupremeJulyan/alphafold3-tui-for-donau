@@ -96,15 +96,10 @@ class PreviewScreen(Screen):
                 ),
                 id="seed_hint",
             )
-            with Horizontal(classes="form-row seed-row"):
-                yield Label(tr("Sharded search"))
-                yield Switch(
-                    value=self.job.use_sharded_search and self.job.can_use_sharded_search,
-                    disabled=not self.job.can_use_sharded_search,
-                    id="sharded_search",
-                )
-            if not self.job.can_use_sharded_search:
-                yield Static(tr("No protein or RNA chain requires automatic MSA search."))
+            if self.job.can_use_sharded_search:
+                with Horizontal(classes="form-row seed-row"):
+                    yield Label(tr("Sharded search"))
+                    yield Switch(value=self.job.use_sharded_search, id="sharded_search")
             yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
             yield Static(id="quota")
