@@ -56,4 +56,4 @@ def test_template_only_preprocessing_skips_shards():
     entity = EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC", paired_msa="", unpaired_msa="")
     spec = JobSpec(entities=[entity], run_inference=False, use_sharded_search=True)
     assert spec.inferred_run_data_pipeline
-    assert "--shards" not in render_job_run_sh(spec)
+    assert "--shards-db-dir" not in render_job_run_sh(spec)

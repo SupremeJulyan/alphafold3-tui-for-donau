@@ -27,7 +27,15 @@ flags:
       - /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/public_databases
     group: pipeline
     ui_visible: true
-    help: Database or shard directories (repeatable)
+    help: Complete database directories (uses system defaults when empty)
+
+  - name: shards_db_dir
+    type: list
+    default:
+      - /home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/public_databases_shards_72
+    group: pipeline
+    ui_visible: true
+    help: Shard database directories (uses system defaults when empty)
 
   - name: json_path
     type: str

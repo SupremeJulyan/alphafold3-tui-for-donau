@@ -19,8 +19,11 @@ from textual.widgets import (
     TextArea,
 )
 
-from af3_tui.backend.config import load_defaults, save_user_settings
-from af3_tui.i18n import current_language, tr
+from af3_tui.backend.config import (
+    DATABASE_DIRECTORY_FLAGS, DatabaseDirectoryError, load_defaults, save_user_settings,
+    split_database_directory_overrides, system_database_directories, user_database_directory_overrides,
+)
+from af3_tui.i18n import tr
 from af3_tui.backend.flags import FlagDef, FlagRegistry
 from af3_tui.backend.models import JobSpec
 from af3_tui.path_input import PathAutocompleteInput
@@ -51,6 +54,10 @@ class AdvancedScreen(Screen):
         super().__init__()
         self.job = job
         self.registry = FlagRegistry.from_config()
+        self._database_overrides = {
+            **user_database_directory_overrides(),
+            **split_database_directory_overrides(job.flag_overrides, system_database_directories()),
+        }
         self._path_row_next: Dict[str, int] = {}
         pdb_flag = self.registry.defs.get("pdb_database_path")
         if pdb_flag is None:
@@ -121,7 +128,10 @@ class AdvancedScreen(Screen):
                     continue
                 yield Static(f"{tr(group_titles.get(group, group.title()))} flags", classes="section")
                 for fd in flags:
-                    cur = self.job.flag_overrides.get(fd.name, fd.default)
+                    if fd.name in DATABASE_DIRECTORY_FLAGS:
+                        cur = self._database_overrides.get(fd.name) or []
+                    else:
+                        cur = self.job.flag_overrides.get(fd.name, fd.default)
                     wid = f"flag__{fd.name}"
                     yield Label(f"--{fd.name}  ({fd.type})  {tr(fd.help)}")
                     if fd.type == "bool":
@@ -197,46 +207,71 @@ class AdvancedScreen(Screen):
         if len(list(container.query(".path-row"))) >= 10:
             self.query_one(f"#add_path__{flag_name}", Button).disabled = True
 
+    def on_mount(self) -> None:
+        self._initial_settings = self._read_settings()
+
     def action_save(self) -> None:
-        self._apply()
-        selected_language = str(self.query_one("#language", Select).value or "en")
-        language_changed = selected_language != current_language()
-        screens = getattr(self.app, "screen_stack", [])
-        underlying_screen = screens[-2] if len(screens) > 1 else None
         try:
-            save_user_settings(
-                {
-                    "language": selected_language,
-                    "model_dir": self.job.model_dir,
-                    "dsub": {
-                        "name": self.job.dsub.name,
-                        "queue": self.job.dsub.queue,
-                        "nprocs": self.job.dsub.nprocs,
-                        "nnodes": self.job.dsub.nnodes,
-                    },
-                    "flag_overrides": self.job.flag_overrides,
-                }
-            )
+            settings = self._read_settings()
+            changes = {}
+            for name, value in settings.items():
+                previous = self._initial_settings[name]
+                if isinstance(value, dict):
+                    changed = {key: item for key, item in value.items() if item != previous[key]}
+                    if changed:
+                        changes[name] = changed
+                elif value != previous:
+                    changes[name] = value
+            if changes:
+                save_user_settings(changes)
+        except DatabaseDirectoryError as exc:
+            self.job.flag_overrides.update(dict.fromkeys(DATABASE_DIRECTORY_FLAGS, []))
+            self.call_later(self._reset_database_rows)
+            self.notify(tr(str(exc)) + " " + tr("Default database directories restored."), severity="error")
+            return
         except (OSError, ValueError, TypeError) as exc:
             self.notify(tr("Could not save advanced settings: {error}", error=exc), severity="error")
             return
+        self.job.jobs_root = None
+        self.job.model_dir = settings["model_dir"]
+        for name, value in settings["dsub"].items():
+            setattr(self.job.dsub, name, value)
+        for name, value in changes.get("flag_overrides", {}).items():
+            if value is None:
+                self.job.flag_overrides.pop(name, None)
+            else:
+                self.job.flag_overrides[name] = value
+
+        screens = self.app.screen_stack
+        underlying_screen = screens[-2] if len(screens) > 1 else None
         self.notify(tr("Settings saved."))
         self.app.pop_screen()
-        if language_changed and underlying_screen is not None:
+        if "language" in changes and underlying_screen is not None:
             refresh = getattr(underlying_screen, "refresh_language", None)
             if callable(refresh):
                 refresh()
 
-    def _apply(self) -> None:
-        self.job.jobs_root = None
-        md = self.query_one("#model_dir", Input).value.strip()
-        self.job.model_dir = md or None
+    async def _reset_database_rows(self) -> None:
+        for name in DATABASE_DIRECTORY_FLAGS:
+            container = self.query_one(f"#flag__{name}__paths", Vertical)
+            for row in list(container.query(".path-row")):
+                await row.remove()
+            self._path_row_next[name] = 0
+            self.query_one(f"#add_path__{name}", Button).disabled = False
+            await self._add_path_row(name)
 
-        self.job.dsub.name = self.query_one("#dsub_name", Input).value.strip() or "af3"
-        self.job.dsub.queue = self.query_one("#dsub_queue", Input).value.strip() or "q_app_cache"
-        self.job.dsub.nprocs = int(self.query_one("#dsub_nprocs", Input).value or "576")
-
-        overrides: Dict[str, Any] = dict(self.job.flag_overrides)
+    def _read_settings(self) -> Dict[str, Any]:
+        defaults = load_defaults().get("dsub") or {}
+        settings = {
+            "language": str(self.query_one("#language", Select).value or "en"),
+            "model_dir": self.query_one("#model_dir", Input).value.strip() or None,
+            "dsub": {
+                "name": self.query_one("#dsub_name", Input).value.strip() or defaults["name"],
+                "queue": self.query_one("#dsub_queue", Input).value.strip() or defaults["queue"],
+                "nprocs": int(self.query_one("#dsub_nprocs", Input).value or defaults["nprocs"]),
+            },
+        }
+        overrides: Dict[str, Any] = {}
         for fd in self.registry.visible_flags():
             if fd.name in {
                 "model_dir",
@@ -259,7 +294,7 @@ class AdvancedScreen(Screen):
             else:
                 raw = (widget.text if isinstance(widget, TextArea) else widget.value).strip()
                 if raw == "":
-                    overrides.pop(fd.name, None)
+                    overrides[fd.name] = None
                 elif fd.type == "int":
                     overrides[fd.name] = int(raw)
                 elif fd.type == "float":
@@ -268,10 +303,5 @@ class AdvancedScreen(Screen):
                     overrides[fd.name] = [item.strip() for item in raw.split(",") if item.strip()]
                 else:
                     overrides[fd.name] = raw
-        overrides.pop("run_data_pipeline", None)
-        overrides.pop("cpu_device", None)
-        overrides.pop("gpu_device", None)
-        overrides.pop("use_cpu", None)
-        overrides.pop("flash_attention_implementation", None)
-        overrides.pop("template_mmcif_dir", None)
-        self.job.flag_overrides = overrides
+        settings["flag_overrides"] = overrides
+        return settings

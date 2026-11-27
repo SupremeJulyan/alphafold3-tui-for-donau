@@ -313,3 +313,67 @@ def test_confirmed_entity_options_are_saved_in_current_draft(tmp_path):
             assert not store.load_current_draft().entities[0].has_unpaired_msa
 
     asyncio.run(check_options())
+
+
+def test_preview_queue_survives_restart_and_config_sync(tmp_path, monkeypatch):
+    import asyncio
+    from shutil import copytree
+
+    from textual.widgets import Input
+
+    from af3_tui.app import Af3TuiApp
+    from af3_tui.backend import config
+    from af3_tui.backend.dsub import DsubSubmitter, SubmitResult
+    from af3_tui.backend.models import EntitySpec, EntityType
+    from af3_tui.backend.store import JobStore
+
+    source = tmp_path / "project" / "config"
+    copytree(config.config_dir(), source)
+    monkeypatch.setattr(config, "config_dir", lambda: source)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    store = JobStore()
+    draft = JobSpec(entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")])
+    draft.dsub.queue = "old-queue"
+    draft.flag_overrides["max_template_date"] = "2020-01-01"
+    store.save_current_draft(draft)
+
+    def submit(self, spec, **kwargs):
+        assert spec.dsub.queue == "remember-this-queue"
+        return SubmitResult(False, tmp_path, None, "simulated failure")
+
+    monkeypatch.setattr(DsubSubmitter, "submit", submit)
+
+    async def check_queue():
+        app = Af3TuiApp()
+        async with app.run_test(size=(120, 45)) as pilot:
+            compose = app.screen
+            compose.action_preview()
+            await pilot.pause()
+            app.screen.query_one("#dsub_queue", Input).value = "remember-this-queue"
+            app.screen.action_submit()
+            await app.workers.wait_for_complete()
+            assert compose.job.dsub.queue == "remember-this-queue"
+            await app.pop_screen()
+            compose.action_preview()
+            await pilot.pause()
+            assert app.screen.query_one("#dsub_queue", Input).value == "remember-this-queue"
+            await app.pop_screen()
+            compose.action_advanced()
+            await pilot.pause()
+            app.screen.action_save()
+            await pilot.pause()
+            assert app.screen is compose
+            assert "flag_overrides" not in config.load_yaml(config.user_settings_path())
+            assert compose.job.flag_overrides["max_template_date"] == "2020-01-01"
+
+        app_config = source / "app.yaml"
+        app_config.write_text(app_config.read_text() + "\n# updated config\n")
+        restarted = Af3TuiApp()
+        assert restarted.job.entities == draft.entities
+        assert restarted.job.dsub.queue == "remember-this-queue"
+        assert config.load_yaml(config.user_settings_path())["dsub"]["queue"] == "remember-this-queue"
+
+    try:
+        asyncio.run(check_queue())
+    finally:
+        config.reload_config()

@@ -289,11 +289,13 @@ def prepare_data_pipeline(args, parser):
     settings = {}
     args.sharded_databases = {}
     for field, filename in DATABASES.items():
-        if args.shards is not None and field not in {"seqres_database_path", "pdb_database_path"}:
+        if (args.shards_db_dir or args.auto_shards or args.shards is not None) and field not in {
+            "seqres_database_path", "pdb_database_path",
+        }:
             try:
-                shard_dir = find_shards(args.db_dir, filename) or find_shards(
-                    [args.shards], filename, args.shard_count,
-                )
+                shard_dir = find_shards(args.shards_db_dir or args.db_dir, filename)
+                if shard_dir is None and args.shards is not None:
+                    shard_dir = find_shards([args.shards], filename, args.shard_count)
             except (OSError, ValueError) as exc:
                 parser.error(str(exc))
             if shard_dir is not None:
@@ -334,6 +336,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--auto-shards", action="store_true", help="Detect shards in --db-dir")
+    parser.add_argument("--shards-db-dir", "--shards_db_dir", type=Path, action="append", default=[])
     parser.add_argument("--shards", type=Path)
     parser.add_argument("--shard-count", type=int, help="Select a shard count in the fallback directory")
     parser.add_argument("--db-dir", type=Path, action="append", required=True)

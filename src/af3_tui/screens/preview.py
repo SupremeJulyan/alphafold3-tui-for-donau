@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -54,9 +55,10 @@ class PreviewScreen(Screen):
     #btn_submit { width: 1fr; }
     """
 
-    def __init__(self, job: JobSpec) -> None:
+    def __init__(self, job: JobSpec, on_queue_saved: Optional[Callable[[str], None]] = None) -> None:
         super().__init__()
         self.job = job
+        self._on_queue_saved = on_queue_saved
         self._submitting = False
         if job.name in ("", "af3_job"):
             job.name = datetime.now().strftime("%Y-%m-%d_%H:%M")
@@ -250,6 +252,8 @@ class PreviewScreen(Screen):
         try:
             job_template_path(spec)
             save_user_settings({"dsub": {"queue": spec.dsub.queue}})
+            if self._on_queue_saved is not None and not worker.is_cancelled:
+                app.call_from_thread(self._on_queue_saved, spec.dsub.queue)
             result = DsubSubmitter().submit(
                 spec, cancelled=lambda: worker.is_cancelled,
                 on_preparation_submitted=preparation_submitted,

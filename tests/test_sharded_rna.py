@@ -16,7 +16,13 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "run_data_pipline
 QUERY = "ACGUGUUGACCUACGUAGGCUAAUGAAUUGCCGAUGCUGAAGCCCUAGUCAGACGUUUGC"
 
 
-def test_rna_only_job_enables_sharding():
+def test_rna_only_job_enables_sharding(monkeypatch):
+    from af3_tui.backend import flags
+    from af3_tui.backend.config import load_yaml
+    from af3_tui.paths import config_dir
+
+    bundled_flags = load_yaml(config_dir() / "run_alphafold_flags.yaml")
+    monkeypatch.setattr(flags, "load_flag_defs", lambda: bundled_flags)
     rna = EntitySpec(entity_type=EntityType.RNA, sequence=QUERY)
     job = JobSpec(
         entities=[rna], run_inference=False, use_sharded_search=True,
@@ -25,7 +31,8 @@ def test_rna_only_job_enables_sharding():
     assert job.can_use_sharded_search
     script = render_job_run_sh(job)
     command = shlex.split(next(line for line in script.splitlines() if TEMPLATE.name in line))
-    assert Path(command[command.index("--shards") + 1]).name == "public_databases_shards_72"
+    assert Path(command[command.index("--db-dir") + 1]).name == "public_databases"
+    assert Path(command[command.index("--shards-db-dir") + 1]).name == "public_databases_shards_72"
     assert "--shard-count" not in command
     assert command[command.index("--nhmmer-cpus") + 1] == "2"
 

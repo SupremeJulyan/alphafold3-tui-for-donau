@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
-from af3_tui.backend.config import load_flag_defs
+from af3_tui.backend.config import (
+    DATABASE_DIRECTORY_FLAGS, load_flag_defs, split_database_directory_overrides,
+    system_database_directories,
+)
 
 
 @dataclass
@@ -51,6 +54,18 @@ class FlagRegistry:
             if d.ui_visible and not d.deprecated
         ]
 
+    def resolve_defaults(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        values = {name: fd.default for name, fd in self.defs.items()}
+        if overrides:
+            if any(name in overrides for name in DATABASE_DIRECTORY_FLAGS):
+                defaults = system_database_directories()
+                overrides = split_database_directory_overrides(overrides, defaults)
+                for name in DATABASE_DIRECTORY_FLAGS:
+                    if name in overrides and not overrides[name]:
+                        overrides[name] = defaults[name]
+            values.update(overrides)
+        return values
+
     def resolve(
         self,
         *,
@@ -62,27 +77,16 @@ class FlagRegistry:
         overrides: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Merge registry defaults + job overrides into concrete values."""
-        values: Dict[str, Any] = {}
-        for name, fd in self.defs.items():
-            if fd.default is not None:
-                values[name] = fd.default
-        values["json_path"] = json_path
-        values["output_dir"] = output_dir
-        values["model_dir"] = model_dir
-        values["run_data_pipeline"] = run_data_pipeline
-        values["run_inference"] = run_inference
-        if overrides:
-            for k, v in overrides.items():
-                if k not in self.defs:
-                    # Allow forward-compatible unknown flags
-                    values[k] = v
-                    continue
-                if v is None:
-                    values.pop(k, None)
-                else:
-                    values[k] = v
+        values = self.resolve_defaults(overrides)
+        managed = {
+            "json_path": json_path, "output_dir": output_dir, "model_dir": model_dir,
+            "run_data_pipeline": run_data_pipeline, "run_inference": run_inference,
+        }
+        values.update({name: value for name, value in managed.items() if name not in (overrides or {})})
+        values = {name: value for name, value in values.items() if value is not None}
         if not run_data_pipeline:
-            values.pop("db_dir", None)
+            for name in DATABASE_DIRECTORY_FLAGS:
+                values.pop(name, None)
         return values
 
     def to_argv(self, values: Dict[str, Any]) -> List[str]:

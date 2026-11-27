@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.models import JobSpec
-from af3_tui.paths import project_root, templates_dir
+from af3_tui.paths import templates_dir
 
 
 def _render_simple(template: str, ctx: Mapping[str, Any]) -> str:
@@ -128,10 +128,10 @@ def render_job_run_sh(
             "--output", inference_input,
         ]
         if sharded:
-            pipeline_args.extend([
-                "--shards", str(project_root() / "resources/public_databases_shards_72"),
-                "--cpus", "576",
-            ])
+            pipeline_args.extend(["--cpus", "576"])
+            for arg in cli_args:
+                if arg.startswith("--shards_db_dir="):
+                    pipeline_args.extend(["--shards-db-dir", arg.partition("=")[2]])
         for db_dir in db_dirs:
             pipeline_args.extend(["--db-dir", db_dir])
         pipeline_flags = {

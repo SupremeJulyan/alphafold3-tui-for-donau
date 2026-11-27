@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 from functools import lru_cache
-import hashlib
+import json
 import os
 from pathlib import Path
-import shutil
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict
 
 import yaml
 
-from af3_tui.paths import config_dir, project_root
+from af3_tui.paths import config_dir
 
 
 class _IndentedSafeDumper(yaml.SafeDumper):
@@ -32,6 +34,7 @@ def _dump_flag_yaml(data: Dict[str, Any]) -> str:
 _PATH_FLAG_TYPES = {
     "model_dir": "directory",
     "db_dir": "directory",
+    "shards_db_dir": "directory",
     "json_path": "file",
     "output_dir": "directory",
     "pdb_database_path": "directory",
@@ -39,25 +42,115 @@ _PATH_FLAG_TYPES = {
 }
 
 
+_MSA_DATABASE_FILES = (
+    "bfd-first_non_consensus_sequences.fasta",
+    "mgy_clusters_2022_05.fa",
+    "uniprot_all_2021_04.fa",
+    "uniref90_2022_05.fa",
+    "nt_rna_2023_02_23_clust_seq_id_90_cov_80_rep_seq.fasta",
+    "rfam_14_9_clust_seq_id_90_cov_80_rep_seq.fasta",
+    "rnacentral_active_seq_id_90_cov_80_linclust.fasta",
+)
+
+
+DATABASE_DIRECTORY_FLAGS = ("db_dir", "shards_db_dir")
+
+
+class DatabaseDirectoryError(ValueError):
+    pass
+
+
+def system_database_directories() -> Dict[str, list[str]]:
+    registry = load_yaml(config_dir() / "run_alphafold_flags.yaml")
+    return {
+        flag["name"]: list(flag["default"])
+        for flag in registry["flags"]
+        if flag["name"] in DATABASE_DIRECTORY_FLAGS
+    }
+
+
+def split_database_directory_overrides(
+    values: Dict[str, Any], defaults: Dict[str, list[str]]
+) -> Dict[str, Any]:
+    result = dict(values)
+    if "shards_db_dir" in values:
+        for name in DATABASE_DIRECTORY_FLAGS:
+            if result.get(name) == defaults[name]:
+                result[name] = []
+        return result
+    if "db_dir" not in values:
+        return result
+    paths = values["db_dir"] or []
+    if isinstance(paths, str):
+        paths = paths.split(",")
+    full, shards = [], []
+    for path in paths:
+        if path in defaults["shards_db_dir"] or _has_shard_database(Path(path).expanduser()):
+            shards.append(path)
+        else:
+            full.append(path)
+    result["db_dir"] = [] if full == defaults["db_dir"] else full
+    if shards and shards != defaults["shards_db_dir"]:
+        result["shards_db_dir"] = shards
+    return result
+
+
+def user_database_directory_overrides() -> Dict[str, Any]:
+    flags = load_user_settings().get("flag_overrides") or {}
+    return {name: flags[name] for name in DATABASE_DIRECTORY_FLAGS if name in flags}
+
+
+def _has_shard_database(root: Path) -> bool:
+    for name in _MSA_DATABASE_FILES:
+        for directory in (root, *root.glob(f"{name}.shards*")):
+            manifest_path = directory / "manifest.json"
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                count = int(manifest["shard_count"])
+                if manifest["shard_prefix"] != name or not 1 <= count <= 576:
+                    continue
+                if name in _MSA_DATABASE_FILES[:4] and int(manifest["sequence_count_z_value"]) <= 0:
+                    continue
+                if not all(
+                    (directory / f"{name}-{index:05d}-of-{count:05d}").is_file()
+                    for index in range(count)
+                ):
+                    continue
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            return True
+    return False
+
+
 def _validate_flag_paths(values: Dict[str, Any]) -> None:
     for name, path_type in _PATH_FLAG_TYPES.items():
         value = values.get(name)
-        if value is None or value == "" or value == []:
+        if value in (None, "", []):
             continue
-        if name == "db_dir" and isinstance(value, str):
-            paths = [item.strip() for item in value.split(",") if item.strip()]
-        else:
-            paths = value if isinstance(value, (list, tuple)) else [value]
+        paths = value if isinstance(value, (list, tuple)) else [value]
+        resolved = []
         for raw_path in paths:
             if not isinstance(raw_path, str) or not raw_path.strip():
-                raise ValueError("{} contains an empty or invalid path".format(name))
+                error = DatabaseDirectoryError if name in DATABASE_DIRECTORY_FLAGS else ValueError
+                raise error(f"{name} contains an empty or invalid path")
             path = Path(raw_path).expanduser()
             valid = path.is_file() if path_type == "file" else path.is_dir()
             if not valid:
                 expected = "an existing file" if path_type == "file" else "an existing directory"
-                raise ValueError(
-                    "{} must point to {}: {}".format(name, expected, raw_path)
-                )
+                error = DatabaseDirectoryError if name in DATABASE_DIRECTORY_FLAGS else ValueError
+                raise error(f"{name} must point to {expected}: {raw_path}")
+            resolved.append(path)
+        if name == "db_dir" and not (
+            all(any((root / filename).is_file() for root in resolved) for filename in (
+                *_MSA_DATABASE_FILES, "pdb_seqres_2022_09_28.fasta",
+            ))
+            and any((root / "mmcif_files").is_dir() for root in resolved)
+        ):
+            raise DatabaseDirectoryError("Database directories must contain a complete database.")
+        if name == "shards_db_dir" and not all(_has_shard_database(root) for root in resolved):
+            raise DatabaseDirectoryError("Each shard directory must contain a valid shard manifest and all its files.")
 
 
 def load_yaml(path: Path) -> Dict[str, Any]:
@@ -68,61 +161,122 @@ def load_yaml(path: Path) -> Dict[str, Any]:
     return data
 
 
+USER_SETTINGS_VERSION = 1
+_EDITABLE_DSUB_FIELDS = ("name", "queue", "nprocs", "nnodes")
+
+
 def user_settings_path() -> Path:
-    return Path.home() / ".af3_tui" / "config" / "settings.yaml"
+    return Path.home() / ".af3_tui" / "config" / "overrides.yaml"
 
 
-def user_job_settings_path() -> Path:
-    return Path.home() / ".af3_tui" / "config" / "job.yaml"
-
-
-def user_flag_registry_path() -> Path:
-    return Path.home() / ".af3_tui" / "config" / "run_alphafold_flags.yaml"
-
-
-def sync_system_config_once() -> bool:
-    """Refresh bundled config snapshots once per system-config version."""
-    source_dir = config_dir()
-    names = ("app.yaml", "job.yaml", "run_alphafold_flags.yaml", "ccd_codes.yaml", "modifications.yaml")
-    target_dir = Path.home() / ".af3_tui" / "config"
-    marker = target_dir / ".system-config-version"
+def _load_optional_yaml(path: Path) -> Dict[str, Any]:
     try:
-        digest = hashlib.sha256()
-        for name in names:
-            digest.update(name.encode("utf-8"))
-            digest.update((source_dir / name).read_bytes())
-        version = digest.hexdigest()
-        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == version:
-            return False
-        target_dir.mkdir(parents=True, exist_ok=True)
-        user_settings_path().parent.mkdir(parents=True, exist_ok=True)
-        # Migrate user-editable values from pre-separation installs once.
-        if not user_settings_path().is_file() and (target_dir / "settings.yaml").is_file():
-            legacy = load_yaml(target_dir / "settings.yaml")
-            if "language" in legacy:
-                user_settings_path().write_text(yaml.safe_dump({"language": legacy["language"]}, sort_keys=False), encoding="utf-8")
-        if not user_job_settings_path().is_file() and (target_dir / "job.yaml").is_file():
-            legacy = load_yaml(target_dir / "job.yaml")
-            dsub = legacy.get("dsub") or {}
-            editable = {key: dsub[key] for key in ("name", "queue", "nprocs", "nnodes") if key in dsub}
-            if editable:
-                user_job_settings_path().write_text(yaml.safe_dump({"dsub": editable}, sort_keys=False), encoding="utf-8")
-        if not user_flag_registry_path().is_file() and (target_dir / "run_alphafold_flags.yaml").is_file():
-            legacy = load_yaml(target_dir / "run_alphafold_flags.yaml")
-            bundled = load_yaml(source_dir / "run_alphafold_flags.yaml")
-            bundled_defaults = {item.get("name"): item.get("default") for item in bundled.get("flags", [])}
-            changed = [{"name": item.get("name"), "default": item.get("default")} for item in legacy.get("flags", []) if isinstance(item, dict) and item.get("name") in bundled_defaults and item.get("default") != bundled_defaults[item.get("name")]]
-            if changed:
-                user_flag_registry_path().write_text(yaml.safe_dump({"flags": changed}, sort_keys=False), encoding="utf-8")
-        for name in names:
-            temporary = target_dir / (name + ".tmp")
-            shutil.copyfile(source_dir / name, temporary)
-            os.replace(temporary, target_dir / name)
-        temporary_marker = marker.with_name(marker.name + ".tmp")
-        temporary_marker.write_text(version + "\n", encoding="utf-8")
-        os.replace(temporary_marker, marker)
-    except OSError:
+        return load_yaml(path)
+    except FileNotFoundError:
+        return {}
+
+
+def _system_job_settings() -> Dict[str, Any]:
+    return _load_optional_yaml(config_dir() / "job.yaml")
+
+
+def _system_flag_registry() -> Dict[str, Any]:
+    return load_yaml(config_dir() / "run_alphafold_flags.yaml")
+
+
+def _read_legacy_settings(directory: Path) -> Dict[str, Any]:
+    settings = _load_optional_yaml(directory / "settings.yaml")
+    job = _load_optional_yaml(directory / "job.yaml")
+    registry = _load_optional_yaml(directory / "run_alphafold_flags.yaml")
+    flags = {
+        flag["name"]: flag["default"]
+        for flag in registry.get("flags", [])
+        if isinstance(flag, dict) and "name" in flag and "default" in flag
+    }
+    if "model_dir" not in flags and job.get("model_dir"):
+        flags["model_dir"] = job["model_dir"]
+    flags = split_database_directory_overrides(flags, system_database_directories())
+    overrides: Dict[str, Any] = {"schema_version": USER_SETTINGS_VERSION}
+    if "language" in settings:
+        overrides["language"] = settings["language"]
+    legacy_dsub = job.get("dsub") or {}
+    overrides["dsub"] = {key: legacy_dsub[key] for key in _EDITABLE_DSUB_FIELDS if key in legacy_dsub}
+    overrides["flag_overrides"] = flags
+    return _without_system_defaults(overrides)
+
+
+def _without_system_defaults(settings: Dict[str, Any]) -> Dict[str, Any]:
+    result: Dict[str, Any] = {"schema_version": USER_SETTINGS_VERSION}
+    system_language = load_yaml(config_dir() / "app.yaml").get("language", "en")
+    if settings.get("language") and settings["language"] != system_language:
+        result["language"] = settings["language"]
+    system_dsub = _system_job_settings().get("dsub") or {}
+    dsub = {
+        name: value for name, value in (settings.get("dsub") or {}).items()
+        if name in _EDITABLE_DSUB_FIELDS and value != system_dsub.get(name)
+    }
+    if dsub:
+        result["dsub"] = dsub
+    system_flags = {flag["name"]: flag.get("default") for flag in _system_flag_registry()["flags"]}
+    flags = {
+        name: value for name, value in (settings.get("flag_overrides") or {}).items()
+        if name in system_flags
+        and value is not None
+        and value != system_flags[name]
+        and (name not in DATABASE_DIRECTORY_FLAGS or bool(value))
+    }
+    if flags:
+        result["flag_overrides"] = flags
+    return result
+
+
+@lru_cache(maxsize=1)
+def load_user_settings() -> Dict[str, Any]:
+    path = user_settings_path()
+    try:
+        return _load_versioned_settings(path)
+    except FileNotFoundError:
+        return _read_legacy_settings(path.parent)
+
+
+def _load_versioned_settings(path: Path) -> Dict[str, Any]:
+    settings = load_yaml(path)
+    if settings.get("schema_version") != USER_SETTINGS_VERSION:
+        raise ValueError(f"Unsupported user settings schema in {path}")
+    return settings
+
+
+@contextmanager
+def _settings_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _write_user_settings(path: Path, settings: Dict[str, Any]) -> None:
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".overrides-", delete=False,
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(_dump_flag_yaml(settings))
+            stream.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def migrate_user_settings() -> bool:
+    """Import the legacy configuration once without editing its files."""
+    path = user_settings_path()
+    if path.is_file():
         return False
+    with _settings_lock(path):
+        if path.is_file():
+            return False
+        _write_user_settings(path, _read_legacy_settings(path.parent))
+    reload_config()
     return True
 
 
@@ -136,150 +290,78 @@ def _merge_config(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, A
     return merged
 
 
-def _write_model_dir_flag(value: Any) -> None:
-    target = user_flag_registry_path()
-    registry = load_yaml(config_dir() / "run_alphafold_flags.yaml")
-    if target.is_file():
-        registry = _merge_config(registry, load_yaml(target))
-    bundled_model_flag = next(
-        (item for item in bundled.get("flags", []) if item.get("name") == "model_dir"),
-        None,
-    )
-    if bundled_model_flag is None:
-        raise ValueError("model_dir is missing from bundled run_alphafold_flags.yaml")
-
-    model_flag = next(
-        (item for item in registry.get("flags", []) if item.get("name") == "model_dir"),
-        None,
-    )
-    if model_flag is None:
-        model_flag = dict(bundled_model_flag)
-        registry.setdefault("flags", []).insert(0, model_flag)
-
-    default_value = value or bundled_model_flag.get("default") or ""
-    if isinstance(default_value, list):
-        default_value = default_value[0] if default_value else ""
-    if not isinstance(default_value, str) or not default_value.strip():
-        raise ValueError("model_dir must be a non-empty directory path")
-    model_path = Path(default_value).expanduser()
-    if not model_path.is_dir():
-        raise ValueError(
-            "model_dir does not exist or is not a directory: {}".format(default_value)
-        )
-    model_flag["default"] = default_value
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_dump_flag_yaml(registry), encoding="utf-8")
-
-
 @lru_cache(maxsize=1)
 def load_defaults() -> Dict[str, Any]:
-    defaults = load_yaml(config_dir() / "app.yaml")
+    defaults = _merge_config(load_yaml(config_dir() / "app.yaml"), _system_job_settings())
     defaults.pop("jobs_root", None)
+    settings = load_user_settings()
+    if "dsub" in settings:
+        defaults["dsub"] = {**(defaults.get("dsub") or {}), **settings["dsub"]}
+    if "language" in settings:
+        defaults["language"] = settings["language"]
 
-    job_path = config_dir() / "job.yaml"
-    if job_path.is_file():
-        defaults = _merge_config(defaults, load_yaml(job_path))
-    if user_job_settings_path().is_file():
-        defaults = _merge_config(defaults, load_yaml(user_job_settings_path()))
-
-    # model_dir is a run_alphafold flag, so its default lives with the flag registry.
     defaults.pop("model_dir", None)
-    for item in load_flag_defs().get("flags", []):
-        if item.get("name") == "model_dir":
-            value = item.get("default")
+    for flag in load_flag_defs()["flags"]:
+        if flag["name"] == "model_dir":
+            value = flag.get("default")
             if isinstance(value, list):
                 value = value[0] if value else None
             if value is not None:
                 defaults["model_dir"] = value
             break
-
-    if user_settings_path().is_file():
-        settings = load_yaml(user_settings_path())
-        if "language" in settings:
-            defaults["language"] = settings["language"]
     return defaults
 
 
-def _write_flag_defaults(overrides: Dict[str, Any]) -> None:
-    if not overrides:
-        return
-    _validate_flag_paths(overrides)
-    target = user_flag_registry_path()
-    registry = load_yaml(config_dir() / "run_alphafold_flags.yaml")
-    if target.is_file():
-        registry = _merge_config(registry, load_yaml(target))
-    by_name = {item.get("name"): item for item in registry.get("flags", []) if isinstance(item, dict)}
-    for name, value in overrides.items():
-        if name in by_name and name != "model_dir":
-            by_name[name]["default"] = value
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_dump_flag_yaml(registry), encoding="utf-8")
-
-
 def save_user_settings(updates: Dict[str, Any]) -> None:
-    path_values: Dict[str, Any] = {}
-    if "model_dir" in updates:
-        path_values["model_dir"] = updates["model_dir"]
-    flag_overrides = updates.get("flag_overrides")
-    if isinstance(flag_overrides, dict):
-        path_values.update(flag_overrides)
-    _validate_flag_paths(path_values)
+    changes = dict(updates)
+    flags = dict(changes.get("flag_overrides") or {})
+    if "model_dir" in changes:
+        flags["model_dir"] = changes.pop("model_dir")
+    changes["flag_overrides"] = flags
+    validation_error = None
+    try:
+        _validate_flag_paths(flags)
+    except DatabaseDirectoryError as exc:
+        validation_error = exc
+        changes = {"flag_overrides": dict.fromkeys(DATABASE_DIRECTORY_FLAGS)}
 
-    settings_path = user_settings_path()
-    settings = load_yaml(settings_path) if settings_path.is_file() else {}
-    # settings.yaml owns the language preference only.
-    settings = {"language": settings["language"]} if "language" in settings else {}
-
-    job_path = user_job_settings_path()
-    job_settings = load_yaml(job_path) if job_path.is_file() else {}
-    for key, value in updates.items():
-        if key == "language":
-            settings["language"] = value
-        elif key == "model_dir":
-            _write_model_dir_flag(value)
-            job_settings.pop("model_dir", None)
-        elif key == "dsub" and isinstance(value, dict):
-            job_settings["dsub"] = {**(job_settings.get("dsub") or {}), **value}
-        elif key == "flag_overrides" and isinstance(value, dict):
-            _write_flag_defaults(value)
-
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    with settings_path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(settings, f, sort_keys=False)
-    job_path.parent.mkdir(parents=True, exist_ok=True)
-    with job_path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(job_settings, f, sort_keys=False)
+    path = user_settings_path()
+    with _settings_lock(path):
+        try:
+            current = _load_versioned_settings(path)
+        except FileNotFoundError:
+            current = _read_legacy_settings(path.parent)
+        overrides = _without_system_defaults(changes)
+        updated = dict(current)
+        if "language" in changes:
+            updated.pop("language", None)
+        for section in ("dsub", "flag_overrides"):
+            effective = dict(updated.pop(section, {}))
+            for name in changes.get(section, {}):
+                effective.pop(name, None)
+            effective.update(overrides.pop(section, {}))
+            if effective:
+                updated[section] = effective
+        updated.update(overrides)
+        if updated != current or not path.is_file():
+            _write_user_settings(path, updated)
     reload_config()
+    if validation_error is not None:
+        raise validation_error
 
 
 @lru_cache(maxsize=1)
 def load_flag_defs() -> Dict[str, Any]:
-    base_path = config_dir() / "run_alphafold_flags.yaml"
-    registry = load_yaml(base_path)
-    user_path = user_flag_registry_path()
-    if not user_path.is_file() or user_path.resolve() == base_path.resolve():
-        return registry
-
-    user_registry = load_yaml(user_path)
-    user_flags = {
-        item.get("name"): item
-        for item in user_registry.get("flags", [])
-        if isinstance(item, dict) and item.get("name")
-    }
-    merged_flags = []
-    seen = set()
-    for item in registry.get("flags", []):
-        name = item.get("name")
-        merged_flags.append(_merge_config(item, user_flags.get(name, {})))
-        seen.add(name)
-    merged_flags.extend(
-        item for name, item in user_flags.items() if name not in seen
-    )
-    registry["flags"] = merged_flags
+    registry = _system_flag_registry()
+    overrides = load_user_settings().get("flag_overrides") or {}
+    for flag in registry["flags"]:
+        name = flag["name"]
+        if name in overrides:
+            flag["default"] = overrides[name]
     return registry
 
 
 def reload_config() -> None:
+    load_user_settings.cache_clear()
     load_defaults.cache_clear()
     load_flag_defs.cache_clear()

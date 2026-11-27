@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from af3_tui.backend.config import load_defaults
+from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import write_af3_json
 from af3_tui.backend.models import JobSpec
 from af3_tui.backend.script import write_job_run_sh
@@ -68,6 +69,15 @@ class JobStore:
         prepared_output: Optional[Path] = None,
     ) -> Path:
         """Write input JSON, job_run.sh, and meta.json under job_dir."""
+        registry = FlagRegistry.from_config()
+        flags = registry.resolve_defaults(spec.flag_overrides)
+        for name in ("json_path", "output_dir", "model_dir", "run_data_pipeline", "run_inference"):
+            if name not in spec.flag_overrides:
+                flags.pop(name, None)
+        spec = spec.model_copy(update={
+            "model_dir": spec.model_dir or load_defaults().get("model_dir"),
+            "flag_overrides": flags,
+        })
         job_dir = job_dir or self.create_job_dir(spec)
         json_name = f"{spec.name}.json"
         json_rel = f"./input/{json_name}"
@@ -81,6 +91,7 @@ class JobStore:
             output_dir="./output",
             prepared_output=str(prepared_output) if prepared_output is not None else None,
             tmp_base="./local_af3_tmp",
+            registry=registry,
         )
 
         meta = {

@@ -18,8 +18,14 @@ af3-tui
 python3 -m af3_tui
 ```
 
-App defaults and site settings live in `config/app.yaml` and `config/settings.yaml`; run_alphafold flag definitions live in `config/run_alphafold_flags.yaml`.
-New `run_alphafold` CLI flags: add a row to the flags YAML (no code change).
+System defaults come from `config/app.yaml` and `config/job.yaml`. To add a
+`run_alphafold` flag, define it in `config/run_alphafold_flags.yaml`.
+Changes in the project config take effect at the next launch.
+
+User preferences are stored in `~/.af3_tui/config/overrides.yaml`.
+Empty database directory fields inherit the system defaults. The first launch
+migrates settings from legacy files and leaves those files in place.
+Submitted jobs record the resolved flags and model directory in `meta.json`.
 
 ## Layout
 

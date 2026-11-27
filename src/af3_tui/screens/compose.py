@@ -1352,7 +1352,10 @@ class ComposeScreen(Screen):
             spec.model_seeds = model_seeds
         from af3_tui.screens.preview import PreviewScreen
 
-        self.app.push_screen(PreviewScreen(spec))
+        self.app.push_screen(PreviewScreen(spec, on_queue_saved=self._remember_queue))
+
+    def _remember_queue(self, queue: str) -> None:
+        self.job.dsub.queue = queue
 
     def action_history(self) -> None:
         if not self._commit_selected_editor():

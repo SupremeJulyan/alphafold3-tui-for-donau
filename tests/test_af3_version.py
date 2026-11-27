@@ -116,7 +116,7 @@ def test_preparation_only_uses_shared_pipeline(version, sharded):
     assert str(shared_script) in rendered
     assert "--run_data_pipeline" not in rendered
     assert "run_alphafold" not in rendered
-    assert ("--shards " in rendered) is sharded
+    assert ("--shards-db-dir " in rendered) is sharded
     assert "--output output/job_data.json" in rendered
 
 
@@ -158,7 +158,7 @@ def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypat
     assert "--json_path=local_af3_tmp/single-job.json" in rendered
     assert "--run_data_pipeline" not in rendered
     assert ("#DSUB -x job" in rendered) is sharded
-    assert ("--shards " in rendered) is sharded
+    assert ("--shards-db-dir " in rendered) is sharded
 
 
 @pytest.mark.parametrize(
@@ -231,3 +231,113 @@ def test_bh_waits_for_preprocessing(tmp_path, monkeypatch, final_state, write_ou
     else:
         assert len(calls) == 1
         assert actual["status"] == "submit_failed"
+
+
+@pytest.mark.parametrize("customized", [False, True])
+def test_migration_keeps_only_user_overrides(tmp_path, monkeypatch, customized):
+    from shutil import copytree
+
+    import yaml
+
+    from af3_tui.backend import config
+    from af3_tui.backend.store import JobStore
+    from af3_tui.backend.models import EntitySpec, EntityType
+
+    source = tmp_path / "project" / "config"
+    copytree(config.config_dir(), source)
+    monkeypatch.setattr(config, "config_dir", lambda: source)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    user = config.user_settings_path()
+    user.parent.mkdir(parents=True)
+    defaults = config.system_database_directories()
+    full = ["/custom/databases"] if customized else defaults["db_dir"]
+    legacy_registry = user.parent / "run_alphafold_flags.yaml"
+    legacy_registry.write_text(yaml.safe_dump({"flags": [
+        {"name": "db_dir", "default": full + defaults["shards_db_dir"]},
+        {"name": "jackhmmer_n_cpu", "default": 4},
+    ]}))
+    (user.parent / "job.yaml").write_text("dsub:\n  queue: custom-queue\n  binary: obsolete-dsub\n")
+    (user.parent / "settings.yaml").write_text("language: zh\n")
+    legacy_yaml = legacy_registry.read_bytes()
+
+    def effective_flags():
+        return {flag["name"]: flag.get("default") for flag in config.load_flag_defs()["flags"]}
+
+    try:
+        config.reload_config()
+        assert config.migrate_user_settings()
+        assert config.load_yaml(user) == {
+            "schema_version": 1, "language": "zh", "dsub": {"queue": "custom-queue"},
+            "flag_overrides": {"jackhmmer_n_cpu": 4, **({"db_dir": full} if customized else {})},
+        }
+        assert config.load_defaults()["dsub"]["queue"] == "custom-queue"
+        assert config.load_defaults()["dsub"]["binary"] != "obsolete-dsub"
+        assert effective_flags()["db_dir"] == full
+        assert effective_flags()["shards_db_dir"] == defaults["shards_db_dir"]
+
+        store = JobStore(root=tmp_path / "jobs")
+        spec = JobSpec(entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")])
+        submitted = store.materialize(spec)
+        submitted_flags = store.read_meta(submitted)["spec"]["flag_overrides"]
+
+        project_registry = source / "run_alphafold_flags.yaml"
+        bundled = config.load_yaml(project_registry)
+        for flag in bundled["flags"]:
+            if flag["name"] == "db_dir":
+                flag["default"] = ["/new/default/db"]
+            elif flag["name"] == "max_template_date":
+                flag["default"] = "2022-01-01"
+        project_registry.write_text(yaml.safe_dump(bundled))
+        saved = user.read_bytes()
+        config.reload_config()
+        assert not config.migrate_user_settings()
+        assert user.read_bytes() == saved
+        assert legacy_registry.read_bytes() == legacy_yaml
+        assert not (user.parent / "app.yaml").exists()
+        assert effective_flags()["db_dir"] == (full if customized else ["/new/default/db"])
+        assert effective_flags()["max_template_date"] == "2022-01-01"
+        assert submitted_flags["db_dir"] == full
+        assert submitted_flags["max_template_date"] == "2021-09-30"
+    finally:
+        config.reload_config()
+
+
+def test_database_directory_lists_validate_and_empty_values_use_system_defaults(tmp_path, monkeypatch):
+    import json
+
+    from af3_tui.backend import config
+    from af3_tui.backend.flags import FlagRegistry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    full = tmp_path / "full"
+    (full / "mmcif_files").mkdir(parents=True)
+    for name in (*config._MSA_DATABASE_FILES, "pdb_seqres_2022_09_28.fasta"):
+        (full / name).touch()
+    name = "uniref90_2022_05.fa"
+    shards = tmp_path / f"{name}.shards1"
+    shards.mkdir()
+    (shards / "manifest.json").write_text(json.dumps({
+        "shard_prefix": name, "shard_count": 1, "sequence_count_z_value": 1,
+    }))
+    (shards / f"{name}-00000-of-00001").touch()
+    custom = {"db_dir": [str(full)], "shards_db_dir": [str(shards)]}
+    empty = {"db_dir": [], "shards_db_dir": []}
+    try:
+        config.save_user_settings({"model_dir": str(tmp_path), "flag_overrides": custom})
+        assert config.user_database_directory_overrides() == custom
+        registry = FlagRegistry.from_config()
+        values = registry.resolve(
+            json_path="input.json", output_dir="output", model_dir="", run_data_pipeline=True,
+            run_inference=False, overrides=empty,
+        )
+        for flag, default in config.system_database_directories().items():
+            assert values[flag] == default
+
+        with pytest.raises(config.DatabaseDirectoryError):
+            config.save_user_settings({"flag_overrides": {"shards_db_dir": [str(full)]}})
+        assert config.user_database_directory_overrides() == {}
+        config.save_user_settings({"flag_overrides": empty})
+        assert config.load_yaml(config.user_settings_path())["flag_overrides"] == {"model_dir": str(tmp_path)}
+    finally:
+        config.reload_config()
