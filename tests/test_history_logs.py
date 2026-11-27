@@ -185,3 +185,47 @@ def test_submit_checks_every_prepared_query_after_reopening_draft(tmp_path):
     assert "unpairedMsa" not in changed_rna["rna"]
     assert unchanged_rna["rna"]["unpairedMsa"] == rna.unpaired_msa
     assert "run_data_pipline_from_shards.py" in (result.job_dir / "job_run.sh").read_text()
+
+
+def test_history_filters_snapshot_without_reloading_metadata(tmp_path, monkeypatch):
+    import asyncio
+
+    from textual.app import App
+    from textual.widgets import Input
+
+    async def check_history():
+        screen = HistoryScreen(JobSpec(jobs_root=str(tmp_path)))
+        for name in ("alpha", "beta", "deleted"):
+            directory = screen.store.save_draft(JobSpec(name=name))
+            if name == "deleted":
+                screen.store.delete_job(directory.name)
+
+        reads = []
+        read_meta = screen.store.read_meta
+
+        def record_read(directory):
+            reads.append(directory)
+            return read_meta(directory)
+
+        monkeypatch.setattr(screen.store, "read_meta", record_read)
+        first = screen.store.list_jobs(summary_only=True)
+        assert {row["name"] for row in first} == {"alpha", "beta"}
+        assert all("entities" not in row["spec"] for row in first)
+        assert len(reads) == 3
+
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            await app.push_screen(screen)
+            await app.workers.wait_for_complete()
+            assert {row["name"] for row in screen._metas} == {"alpha", "beta"}
+            search = screen.query_one("#history_search", Input)
+            search.value = "alpha"
+            await pilot.pause()
+            assert [row["name"] for row in screen._metas] == ["alpha"]
+            search.value = ""
+            await pilot.pause()
+            assert {row["name"] for row in screen._metas} == {"alpha", "beta"}
+
+        assert len(reads) == 3
+
+    asyncio.run(check_history())

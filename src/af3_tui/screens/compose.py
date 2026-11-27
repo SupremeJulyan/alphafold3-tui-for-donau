@@ -457,7 +457,7 @@ class ComposeScreen(Screen):
         value = self.query_one("#ent_type", Select).value
         return value if isinstance(value, EntityType) else EntityType.PROTEIN
 
-    def _read_editor(self) -> EntitySpec:
+    def _read_editor(self, sequence: Optional[str] = None) -> EntitySpec:
         entity_type = self._editor_entity_type()
         copies_raw = (self.query_one("#ent_copies", Input).value or "").strip()
         try:
@@ -466,7 +466,8 @@ class ComposeScreen(Screen):
             copies = 0
         if copies < 1:
             raise ValueError("Below 1")
-        sequence = self._editor_sequence()
+        if sequence is None:
+            sequence = self._editor_sequence()
         smiles = self.query_one("#ent_smiles", Input).value.strip()
         ccd_val = self.query_one("#ent_ccd", Select).value
         ion_val = self.query_one("#ent_ion", Select).value
@@ -539,12 +540,12 @@ class ComposeScreen(Screen):
         if event.select.id in ("ent_type", "ent_ccd", "ent_ion"):
             self._refresh_validation()
 
-    def _update_more_options(self) -> None:
+    def _update_more_options(self, sequence: Optional[str] = None) -> None:
         entity_type = self._editor_entity_type()
         # More always belongs to the entity currently shown in the editor. While
         # adding a new entity, _selected may still point at the previous row.
-        editor_entries = parse_fasta(self.query_one("#ent_sequence", TextArea).text)
-        sequence = editor_entries[0][1] if editor_entries else ""
+        if sequence is None:
+            sequence = self._editor_sequence()
         if entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA):
             sequence_valid = bool(sequence) and sequence_error(entity_type, sequence) is None
         else:
@@ -570,8 +571,9 @@ class ComposeScreen(Screen):
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area.id == "ent_sequence":
-            self._update_more_options()
-            self._refresh_validation()
+            sequence = self._editor_sequence()
+            self._update_more_options(sequence)
+            self._refresh_validation(sequence)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id in ("ent_copies", "ent_ccd_code"):
@@ -639,13 +641,15 @@ class ComposeScreen(Screen):
         except ValueError:
             return None
 
-    def _refresh_validation(self) -> None:
+    def _refresh_validation(self, sequence: Optional[str] = None) -> None:
+        if sequence is None:
+            sequence = self._editor_sequence()
         entity_type = self._editor_entity_type()
         polymer = entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA)
 
         sequence_label = self.query_one("#sequence_error", Label)
         sequence_message = (
-            sequence_error(entity_type, self._editor_sequence()) if polymer else None
+            sequence_error(entity_type, sequence) if polymer else None
         ) or ""
         sequence_label.update(sequence_message)
         sequence_label.display = bool(sequence_message)
@@ -666,7 +670,7 @@ class ComposeScreen(Screen):
 
         self._apply_sequence_lock()
         try:
-            entity = self._read_editor()
+            entity = self._read_editor(sequence)
         except ValueError:
             ready = False
         else:

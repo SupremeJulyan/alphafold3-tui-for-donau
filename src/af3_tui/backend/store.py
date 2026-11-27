@@ -48,6 +48,7 @@ class JobStore:
         if not self.root.is_absolute():
             self.root = project_root() / self.root
         self.root.mkdir(parents=True, exist_ok=True)
+        self._summary_cache: Dict[Path, tuple[tuple[int, int, int], Dict[str, Any]]] = {}
 
     def create_job_dir(self, spec: JobSpec) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -204,14 +205,19 @@ class JobStore:
         self.write_meta(job_dir, meta)
         return meta
 
-    def list_jobs(self, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
+    def list_jobs(
+        self, *, include_hidden: bool = False, summary_only: bool = False
+    ) -> List[Dict[str, Any]]:
         jobs: List[Dict[str, Any]] = []
         if not self.root.is_dir():
             return jobs
         for child in sorted(self.root.iterdir(), reverse=True):
-            if child.is_dir() and (child / "meta.json").is_file():
-                meta = self.read_meta(child)
-                jobs.append(meta)
+            if summary_only:
+                meta = self._job_summary(child)
+                if meta is not None:
+                    jobs.append(meta)
+            elif child.is_dir() and (child / "meta.json").is_file():
+                jobs.append(self.read_meta(child))
         if include_hidden:
             return jobs
         # Older BH submissions left their linked preparation jobs visible.
@@ -229,11 +235,30 @@ class JobStore:
             )
         ]
 
+    def _job_summary(self, job_dir: Path) -> Optional[Dict[str, Any]]:
+        try:
+            stat = (job_dir / "meta.json").stat()
+        except (FileNotFoundError, NotADirectoryError):
+            self._summary_cache.pop(job_dir, None)
+            return None
+        version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        cached = self._summary_cache.get(job_dir)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+
+        meta = self.read_meta(job_dir)
+        spec = meta.get("spec") or {}
+        meta["spec"] = {
+            key: spec[key] for key in ("af3_version", "run_inference", "dsub") if key in spec
+        }
+        self._summary_cache[job_dir] = (version, meta)
+        return meta
+
     def submitted_today(self) -> int:
         """Confirmed jobs created today; drafts and prepared jobs do not count."""
         today = datetime.now().date()
         used = 0
-        for meta in self.list_jobs(include_hidden=True):
+        for meta in self.list_jobs(include_hidden=True, summary_only=True):
             if meta.get("status") in (None, "saved_draft", "prepared"):
                 continue
             created = str(meta.get("created_at") or "")

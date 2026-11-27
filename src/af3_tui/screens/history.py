@@ -12,6 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
+from textual.worker import get_current_worker
 from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static
 from rich.table import Table
 
@@ -139,6 +140,7 @@ class HistoryScreen(Screen):
             else JobStore()
         )
         self.submitter = DsubSubmitter(store=self.store)
+        self._history_snapshot: list[dict] = []
         self._metas = []
         self._filtered = []
         self._page = 0
@@ -148,6 +150,7 @@ class HistoryScreen(Screen):
         self._status_sync_lock = Lock()
         self._log_cache: dict[tuple[str, int, int], str] = {}
         self._detail_text: str | None = None
+        self._information_cache: dict[str, tuple[Path, int, int, Table]] = {}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -203,19 +206,19 @@ class HistoryScreen(Screen):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "history_search":
             self._page = 0
-            self.action_refresh()
+            self._render_history()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "history_status":
             self._page = 0
-            self.action_refresh()
+            self._render_history()
         elif event.select.id == "page_size":
             try:
                 self._page_size = int(str(event.value))
             except (TypeError, ValueError):
                 self._page_size = 10
             self._page = 0
-            self.action_refresh()
+            self._render_history()
 
     @staticmethod
     def _category(status: str) -> str:
@@ -266,14 +269,34 @@ class HistoryScreen(Screen):
         ]
 
     def action_refresh(self) -> None:
+        self._load_history()
+
+    @work(thread=True, exclusive=True, group="history-load")
+    def _load_history(self) -> None:
+        worker = get_current_worker()
+        try:
+            jobs = self.store.list_jobs(summary_only=True)
+        except (OSError, ValueError) as exc:
+            if not worker.is_cancelled:
+                self.app.call_from_thread(self.notify, f"Could not load history: {exc}", severity="error")
+            return
+
+        def apply_snapshot() -> None:
+            if not worker.is_cancelled:
+                self._history_snapshot = jobs
+                self._render_history()
+
+        if not worker.is_cancelled:
+            self.app.call_from_thread(apply_snapshot)
+
+    def _render_history(self) -> None:
         selected_id = self._selected_id
         search = self.query_one("#history_search", Input).value.strip().casefold()
         status_widget = self.query_one("#history_status", Select)
         filter_status = status_widget.value if isinstance(status_widget.value, str) else "all"
-        jobs = self.store.list_jobs()
         self._filtered = [
             meta
-            for meta in jobs
+            for meta in self._history_snapshot
             if (filter_status == "all" or self._category(str(meta.get("status", ""))) == filter_status)
             and (
                 not search
@@ -497,20 +520,36 @@ class HistoryScreen(Screen):
         if category != "completed":
             information.update("")
             return
-        data_path = self._output_data_path(meta)
-        if data_path is None:
-            information.update("Completed job output data was not found.")
-            return
+        information.update(self._completed_information(meta))
+
+    def _completed_information(self, meta: dict) -> Table | str:
+        job_id = str(meta.get("job_id", ""))
+        cached = self._information_cache.get(job_id)
+        if cached is not None:
+            path, mtime, size, table = cached
+            try:
+                stat = path.stat()
+            except OSError:
+                self._information_cache.pop(job_id, None)
+            else:
+                if (stat.st_mtime_ns, stat.st_size) == (mtime, size):
+                    return table
+        path = self._output_data_path(meta)
+        if path is None:
+            return "Completed job output data was not found."
         try:
-            with data_path.open("r", encoding="utf-8") as stream:
+            stat = path.stat()
+            with path.open("r", encoding="utf-8") as stream:
                 output_data = json.load(stream)
         except (OSError, ValueError) as exc:
-            information.update(f"Could not read job output information: {exc}")
-            return
+            return f"Could not read job output information: {exc}"
         if not isinstance(output_data, dict):
-            information.update("Job output data has an unexpected format.")
-            return
-        information.update(self._information_table(output_data, data_path.parent))
+            return "Job output data has an unexpected format."
+        table = self._information_table(output_data, path.parent)
+        self._information_cache[job_id] = (path, stat.st_mtime_ns, stat.st_size, table)
+        if len(self._information_cache) > 8:
+            self._information_cache.pop(next(iter(self._information_cache)))
+        return table
 
     def _log_text(self, meta: dict, category: str) -> str:
         if category == "examples":
@@ -685,7 +724,7 @@ class HistoryScreen(Screen):
             (item for item in self._metas if str(item.get("job_id", "")) == self._selected_id),
             None,
         )
-        if meta is not None and self._category(str(meta.get("status", ""))) in {"in_progress", "completed"}:
+        if meta is not None and self._category(str(meta.get("status", ""))) == "in_progress":
             self._render_detail(meta)
 
     def _animate_running_rows(self) -> None:
@@ -744,7 +783,7 @@ class HistoryScreen(Screen):
         changed = False
         errors = []
         active_statuses = {"submitted", "running", "queued", "waiting", "pending"}
-        for meta in self.store.list_jobs():
+        for meta in self.store.list_jobs(summary_only=True):
             dsub_job_id = meta.get("dsub_job_id")
             if not dsub_job_id or str(meta.get("status", "")).lower() not in active_statuses:
                 continue
@@ -769,12 +808,12 @@ class HistoryScreen(Screen):
 
     def action_previous_page(self) -> None:
         self._page = max(0, self._page - 1)
-        self.action_refresh()
+        self._render_history()
 
     def action_next_page(self) -> None:
         page_count = max(1, (len(self._filtered) + self._page_size - 1) // self._page_size)
         self._page = min(page_count - 1, self._page + 1)
-        self.action_refresh()
+        self._render_history()
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         self._select_index(event.list_view.index)
@@ -903,7 +942,7 @@ class HistoryScreen(Screen):
             output_path = self._output_data_path(meta)
             if output_path is None and meta.get("preparation_dsub_job_id"):
                 preparation_id = str(meta["preparation_dsub_job_id"])
-                for candidate in self.store.list_jobs(include_hidden=True):
+                for candidate in self.store.list_jobs(include_hidden=True, summary_only=True):
                     if (
                         str(candidate.get("dsub_job_id")) == preparation_id
                         and (candidate.get("spec") or {}).get("run_inference") is False
@@ -942,10 +981,6 @@ class HistoryScreen(Screen):
         if meta is None:
             self.notify("Select a job", severity="warning")
             return
-        spec_data = meta.get("spec")
-        if not spec_data:
-            self.notify("No spec stored on this job", severity="warning")
-            return
         compose = next(
             (
                 screen
@@ -957,15 +992,39 @@ class HistoryScreen(Screen):
         if compose is None:
             self.notify("Compose screen is not open", severity="warning")
             return
+        self.query_one("#btn_clone", Button).disabled = True
+        self._load_clone(meta, compose)
+
+    @work(thread=True, group="history-clone", exclusive=True)
+    def _load_clone(self, meta: dict, compose: Screen) -> None:
+        worker = get_current_worker()
         try:
+            if self._category(str(meta.get("status", ""))) != "examples":
+                job_dir = self.store.job_dir_for(str(meta["job_id"]))
+                meta = self.store.read_meta(job_dir)
             cloned = self._clone_spec(meta)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.notify(f"Could not prepare job: {exc}", severity="error")
-            return
-        compose.load_spec(cloned)
-        self.notify(f"Cloned {cloned.name} into Compose")
-        while self.app.screen is not compose:
-            self.app.pop_screen()
+            cloned = None
+            error = str(exc)
+        else:
+            error = ""
+
+        def finish() -> None:
+            if worker.is_cancelled:
+                return
+            self.query_one("#btn_clone", Button).disabled = False
+            if self.app.screen is not self:
+                return
+            if cloned is None:
+                self.notify(f"Could not prepare job: {error}", severity="error")
+                return
+            compose.load_spec(cloned)
+            self.notify(f"Cloned {cloned.name} into Compose")
+            while self.app.screen is not compose:
+                self.app.pop_screen()
+
+        if not worker.is_cancelled:
+            self.app.call_from_thread(finish)
 
     def _export(self) -> None:
         meta = self._selected_meta()
@@ -982,7 +1041,7 @@ class HistoryScreen(Screen):
             job_dir = self.store.job_dir_for(job_id).resolve()
             if job_dir.parent != self.store.root.resolve():
                 raise ValueError("Job path is outside the job store")
-            archive_path = export_server_archive(job_dir, meta)
+            archive_path = export_server_archive(job_dir, self.store.read_meta(job_dir))
         except Exception as exc:
             self.notify(f"Export failed: {exc}", severity="error")
             return
