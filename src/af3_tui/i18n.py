@@ -39,6 +39,20 @@ _ZH = {
     "Save Draft": "保存草稿",
     "Settings": "设置",
     "Review and Submit": "检查并提交",
+    "Submit a job": "提交作业",
+    "Add the required entities and fill in their inputs, or import a job JSON file.":
+        "新建所需实体并填写输入，或通过「导入 JSON」载入作业。",
+    "Choose {review}, then verify the job name, queue, AF3 version, seed, and input summary.":
+        "点击「{review}」，核对作业名称、队列、AF3 版本、随机种子和输入摘要。",
+    "Choose {submit}. After a successful submission, the job list opens automatically.":
+        "点击「{submit}」。提交成功后会自动打开作业列表。",
+    "View job details": "查看作业详情",
+    "Open {jobs}. Search by job name or filter by status if needed.":
+        "打开「{jobs}」。可按作业名称搜索，也可按状态筛选。",
+    "Select a job on the left to see its status, logs, and details on the right.":
+        "在左侧选中作业，在右侧查看状态、运行日志和详细信息。",
+    "Use {refresh} to update the list, or {export} when results are available.":
+        "点击「{refresh}」更新列表；结果可用后可点击「{export}」。",
     "Protein modifications": "蛋白质修饰",
     "Custom MSA": "自定义 MSA",
     "Template search": "模板搜索",

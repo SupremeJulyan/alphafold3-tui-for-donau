@@ -112,18 +112,16 @@ class HistoryScreen(Screen):
     #history_search { width: 2fr; height: 5; }
     #history_status { width: 1fr; }
     #page_size { width: 1fr; }
+    HistoryScreen SelectCurrent, HistoryScreen SelectOverlay { border: round $primary; }
     #hist_main { height: 1fr; }
     #history_sidebar { width: 2fr; min-width: 42; }
     #job_list { width: 1fr; border: solid $primary; padding: 0 1; }
-    #job_detail { width: 3fr; border: solid $accent; padding: 1; }
+    #job_detail { width: 3fr; border: solid $primary; padding: 1; }
     #status_panel { height: 15%; min-height: 5; }
     #result { width: 1fr; height: 1fr; min-height: 3; border: solid $primary; padding: 0 1; }
-    #result.success { border: solid $success; }
-    #result.failed { border: solid $error; }
-    #result.running { border: solid $warning; }
-    #detail_scroll { height: 25%; border: solid $panel; }
+    #detail_scroll { height: 25%; border: solid $primary; }
     #detail { height: auto; }
-    #information_scroll { height: 60%; border: solid $panel; }
+    #information_scroll { height: 60%; border: solid $primary; }
     #information { height: auto; }
     #history_paging { height: auto; }
     .history_actions { height: auto; }
