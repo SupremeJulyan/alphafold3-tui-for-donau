@@ -590,7 +590,10 @@ class HistoryScreen(Screen):
                 position += len(group)
                 marker = str(position) if len(group) == 10 else ""
                 markers.append(marker.rjust(len(group)))
-            lines.extend(("  ".join(markers).rstrip(), "  ".join(groups)))
+            lines.append("  ".join(groups))
+            marker_line = "  ".join(markers).rstrip()
+            if marker_line:
+                lines.append(marker_line)
         return "\n".join(lines) or "—"
 
     def _output_data_path(self, meta: dict) -> Path | None:
@@ -627,8 +630,7 @@ class HistoryScreen(Screen):
             })
         seed_text = ", ".join(str(seed) for seed in seeds) if seeds else "Unknown"
         table = Table(
-            title="Information",
-            caption=f"Seed: {seed_text}",
+            title=f"Model seed: {seed_text}",
             expand=True,
             show_lines=True,
         )
