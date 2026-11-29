@@ -580,20 +580,12 @@ class HistoryScreen(Screen):
 
     @staticmethod
     def _format_sequence(sequence: str) -> str:
-        lines = []
-        for offset in range(0, len(sequence), 30):
-            block = sequence[offset : offset + 30]
-            groups = [block[index : index + 10] for index in range(0, len(block), 10)]
-            position = offset
-            markers = []
-            for group in groups:
-                position += len(group)
-                marker = str(position) if len(group) == 10 else ""
-                markers.append(marker.rjust(len(group)))
-            lines.append("  ".join(groups))
-            marker_line = "  ".join(markers).rstrip()
-            if marker_line:
-                lines.append(marker_line)
+        block_size = 10
+        number_width = len(str(len(sequence)))
+        lines = [
+            f"{offset + 1:>{number_width}}  {sequence[offset : offset + block_size]}"
+            for offset in range(0, len(sequence), block_size)
+        ]
         return "\n".join(lines) or "—"
 
     def _output_data_path(self, meta: dict) -> Path | None:
