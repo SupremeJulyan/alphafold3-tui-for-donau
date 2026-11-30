@@ -13,7 +13,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.worker import Worker, WorkerState, get_current_worker
-from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static
+from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static, TextArea
 from rich.table import Table
 
 from af3_tui.backend.dsub import DsubSubmitter
@@ -120,8 +120,7 @@ class HistoryScreen(Screen):
     #job_detail { width: 3fr; border: solid $primary; padding: 1; }
     #status_panel { height: 15%; min-height: 5; }
     #result { width: 1fr; height: 1fr; min-height: 3; border: solid $primary; padding: 0 1; }
-    #detail_scroll { height: 25%; border: solid $primary; }
-    #detail { height: auto; }
+    #detail { height: 25%; border: solid $primary; }
     #information_scroll { height: 1fr; border: solid $primary; }
     #information { height: auto; }
     #history_paging { height: auto; }
@@ -195,8 +194,9 @@ class HistoryScreen(Screen):
             with Vertical(id="job_detail"):
                 with Horizontal(id="status_panel"):
                     yield Static(tr("Select a job to see results."), id="result")
-                with VerticalScroll(id="detail_scroll"):
-                    yield Static(tr("Select a job to view its log."), id="detail")
+                yield TextArea(
+                    tr("Select a job to view its log."), id="detail", read_only=True, soft_wrap=True
+                )
                 with VerticalScroll(id="information_scroll"):
                     yield Static(tr("Select a job to see information."), id="information")
 
@@ -204,8 +204,6 @@ class HistoryScreen(Screen):
         self.action_refresh()
         self._sync_donau_statuses()
         self.set_interval(5, self._sync_donau_statuses)
-        self._spinner_frame = 0
-        self.set_interval(0.15, self._animate_running_rows)
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         worker = event.worker
@@ -433,7 +431,7 @@ class HistoryScreen(Screen):
         }
         status_label = tr(labels.get(category, status.replace("_", " ").title() or "Unknown"))
         if category == "in_progress":
-            elapsed_label = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[getattr(self, "_spinner_frame", 0)]
+            elapsed_label = "—"
             if not meta.get("scheduler_start_time") and (
                 status.lower() in {"submitted", "queued", "waiting", "pending"}
                 or str(meta.get("donau_state", "")).upper()
@@ -468,7 +466,7 @@ class HistoryScreen(Screen):
         self._detail_text = message
         self.query_one("#btn_stop_job", Button).disabled = True
         self.query_one("#btn_export", Button).disabled = True
-        self.query_one("#detail", Static).update(message)
+        self.query_one("#detail", TextArea).load_text(message)
         result = self.query_one("#result", Static)
         result.remove_class("success", "failed", "running")
         result.update(tr("Select a job to see results."))
@@ -541,7 +539,7 @@ class HistoryScreen(Screen):
                 "failed": "Select the job to open its log.",
             }.get(category, "Select a job to view its log.")
             self._detail_text = tr(message)
-            self.query_one("#detail", Static).update(self._detail_text)
+            self.query_one("#detail", TextArea).load_text(self._detail_text)
             self.query_one("#information", Static).update("")
         if category == "in_progress" or not open_log:
             if self._detail_request is None:
@@ -551,7 +549,7 @@ class HistoryScreen(Screen):
             return
         self._detail_request = meta
         self._detail_text = tr("Reading job log…")
-        self.query_one("#detail", Static).update(self._detail_text)
+        self.query_one("#detail", TextArea).load_text(self._detail_text)
         if not self._detail_loading:
             self._detail_loading = True
             self._load_detail(meta)
@@ -583,7 +581,7 @@ class HistoryScreen(Screen):
             return
         if text != self._detail_text:
             self._detail_text = text
-            self.query_one("#detail", Static).update(text)
+            self.query_one("#detail", TextArea).load_text(text)
         self._render_result(meta, category, prepared, text)
         widget = self.query_one("#information", Static)
         if widget.content != information:
@@ -778,20 +776,6 @@ class HistoryScreen(Screen):
             result.update("[bold]SAVED DRAFT[/bold] · This job has not been submitted yet.")
             return
         result.update("[bold]EXAMPLE JOB[/bold] · Clone and reuse to run this example.")
-
-    def _animate_running_rows(self) -> None:
-        self._spinner_frame = (self._spinner_frame + 1) % 10
-        lv = self.query_one("#job_list", ListView)
-        for item, meta in zip(lv.children, self._metas):
-            if self._category(str(meta.get("status", ""))) != "in_progress":
-                continue
-            label = next(iter(item.query(Label)), None)
-            if label is None:
-                continue
-            text = self._row_label(meta)
-            if getattr(label, "_af3_row_text", None) != text:
-                label.update(text)
-                label._af3_row_text = text
 
     @work(thread=True, name="history-status-sync", group="history-status")
     def _sync_donau_statuses(self) -> None:
