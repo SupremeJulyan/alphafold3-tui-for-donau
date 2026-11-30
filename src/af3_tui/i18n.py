@@ -5,6 +5,15 @@ from __future__ import annotations
 from af3_tui.backend.config import load_defaults
 
 _ZH = {
+    "Select a job to view its log.": "请选择作业以查看日志。",
+    "Reading job log…": "正在读取作业日志…",
+    "The log file is empty.": "日志文件为空。",
+    "Job logs are available after the job finishes.": "作业结束后可查看日志。",
+    "Select the job to open its log.": "请选择作业以打开日志。",
+    "Reading job list…": "正在读取作业列表…",
+    "Querying Donau status…": "正在查询 Donau 状态…",
+    "Reading job logs and details…": "正在读取作业日志和详情…",
+    "Exporting ZIP…": "正在导出 ZIP…",
     "Load JSON": "导入 JSON",
     "Reset form": "重置输入",
     "Import job file": "导入作业文件",

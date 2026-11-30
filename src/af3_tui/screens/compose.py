@@ -105,15 +105,16 @@ class ComposeScreen(Screen):
     #entity_workspace { layout: grid; grid-size: 2 1; grid-columns: 2fr 3fr; grid-rows: auto; height: auto; }
     #entity_order { width: 4fr; }
     #entity_add { width: 3fr; }
-    #import_form_row { height: auto; align-horizontal: right; }
+    #import_form_row { height: auto; }
     #entity_sidebar { height: 100%; min-height: 8; margin-right: 1; }
-    #entity_order, #import_file_actions { height: auto; }
+    #entity_order { height: auto; }
+    #import_file_actions { height: auto; align-horizontal: right; }
     #entity_order Button, #entity_add Button,
     #import_file_actions Button { width: 1fr; min-width: 0; max-width: 18; height: 3; }
     #entity_list { position: absolute; height: 100%; width: 100%; border: round $primary; }
     #empty_entities { color: $text-muted; padding: 1 2; }
     #entity_add { height: auto; align-horizontal: right; }
-    #import_form { width: 40%; height: auto; border: round $primary; padding: 1; }
+    #import_form { width: 100%; height: auto; border: round $primary; padding: 1; }
     #import_title { text-style: bold; height: auto; }
     #import_path { width: 1fr; }
     #main_actions { height: auto; align-horizontal: right; border-top: solid $panel; padding-top: 1; }

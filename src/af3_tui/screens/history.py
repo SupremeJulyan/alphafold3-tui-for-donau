@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.worker import get_current_worker
+from textual.worker import Worker, WorkerState, get_current_worker
 from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static
 from rich.table import Table
 
@@ -113,6 +113,7 @@ class HistoryScreen(Screen):
     #history_status { width: 1fr; }
     #page_size { width: 1fr; }
     HistoryScreen SelectCurrent, HistoryScreen SelectOverlay { border: round $primary; }
+    #history_activity { height: 1; color: $text-muted; }
     #hist_main { height: 1fr; }
     #history_sidebar { width: 2fr; min-width: 42; }
     #job_list { width: 1fr; border: solid $primary; padding: 0 1; }
@@ -121,7 +122,7 @@ class HistoryScreen(Screen):
     #result { width: 1fr; height: 1fr; min-height: 3; border: solid $primary; padding: 0 1; }
     #detail_scroll { height: 25%; border: solid $primary; }
     #detail { height: auto; }
-    #information_scroll { height: 60%; border: solid $primary; }
+    #information_scroll { height: 1fr; border: solid $primary; }
     #information { height: auto; }
     #history_paging { height: auto; }
     .history_actions { height: auto; }
@@ -139,6 +140,7 @@ class HistoryScreen(Screen):
         )
         self.submitter = DsubSubmitter(store=self.store)
         self._history_snapshot: list[dict] = []
+        self._activity_workers: dict[Worker, str] = {}
         self._metas = []
         self._filtered = []
         self._page = 0
@@ -148,6 +150,10 @@ class HistoryScreen(Screen):
         self._status_sync_lock = Lock()
         self._log_cache: dict[tuple[str, int, int], str] = {}
         self._detail_text: str | None = None
+        self._detail_request: dict | None = None
+        self._detail_key: tuple[str, str] | None = None
+        self._detail_loading = False
+        self._exporting = False
         self._information_cache: dict[str, tuple[Path, int, int, Table]] = {}
 
     def compose(self) -> ComposeResult:
@@ -169,6 +175,7 @@ class HistoryScreen(Screen):
                 value="10",
                 id="page_size",
             )
+        yield Static("", id="history_activity", markup=False)
         with Horizontal(id="hist_main"):
             with Vertical(id="history_sidebar"):
                 yield ListView(id="job_list")
@@ -189,7 +196,7 @@ class HistoryScreen(Screen):
                 with Horizontal(id="status_panel"):
                     yield Static(tr("Select a job to see results."), id="result")
                 with VerticalScroll(id="detail_scroll"):
-                    yield Static(tr("No job selected"), id="detail")
+                    yield Static(tr("Select a job to view its log."), id="detail")
                 with VerticalScroll(id="information_scroll"):
                     yield Static(tr("Select a job to see information."), id="information")
 
@@ -197,9 +204,27 @@ class HistoryScreen(Screen):
         self.action_refresh()
         self._sync_donau_statuses()
         self.set_interval(5, self._sync_donau_statuses)
-        self.set_interval(5, self._refresh_selected_detail)
         self._spinner_frame = 0
         self.set_interval(0.15, self._animate_running_rows)
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        worker = event.worker
+        if worker.node is not self:
+            return
+        label = {
+            "history-load": "Reading job list…",
+            "history-status": "Querying Donau status…",
+            "history-detail": "Reading job logs and details…",
+            "history-export": "Exporting ZIP…",
+        }.get(worker.group)
+        if label is None:
+            return
+        if event.state in (WorkerState.PENDING, WorkerState.RUNNING):
+            self._activity_workers[worker] = label
+        else:
+            self._activity_workers.pop(worker, None)
+        active = dict.fromkeys(self._activity_workers.values())
+        self.query_one("#history_activity", Static).update(" · ".join(tr(item) for item in active))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "history_search":
@@ -337,13 +362,15 @@ class HistoryScreen(Screen):
             None,
         )
         if selected_index is None:
-            message = tr("No jobs found.") if not self._filtered else tr("Select a job")
+            message = (
+                tr("No jobs found.") if not self._filtered else tr("Select a job to view its log.")
+            )
             self._clear_selection(message)
         else:
             meta = self._metas[selected_index]
             self._selected_id = selected_id
             self._set_detail_refresh_enabled(meta)
-            self._render_detail(meta)
+            self._render_detail(meta, open_log=False)
             lv.index = selected_index
 
     @staticmethod
@@ -364,20 +391,13 @@ class HistoryScreen(Screen):
         minutes, seconds = divmod(remainder, 60)
         return f"{hours:02}:{minutes:02}:{seconds:02}"
 
-    def _elapsed_seconds(self, meta: dict) -> int | None:
+    def _elapsed_seconds(self, meta: dict, log_text: str = "") -> int | None:
         status = self._category(str(meta.get("status", "")))
         if status in {"completed", "failed"}:
-            path = self._stdout_path(meta)
-            if path is not None:
-                try:
-                    tail = self._tail_file(path, line_count=500)
-                except OSError:
-                    pass
-                else:
-                    for line in reversed(tail.splitlines()):
-                        match = re.fullmatch(r"real[ \t]+([0-9]+(?:\.[0-9]+)?)", line.strip())
-                        if match:
-                            return int(match[1].split(".", 1)[0])
+            for line in reversed(log_text.splitlines()):
+                match = re.fullmatch(r"real[ \t]+([0-9]+(?:\.[0-9]+)?)", line.strip())
+                if match:
+                    return int(match[1].split(".", 1)[0])
         wallclock = meta.get("job_wallclock_duration")
         if status in {"completed", "failed"} and wallclock is not None:
             try:
@@ -439,10 +459,12 @@ class HistoryScreen(Screen):
             category == "in_progress"
             and bool(meta.get("dsub_job_id") or meta.get("preparation_dsub_job_id"))
         )
-        self.query_one("#btn_export", Button).disabled = category != "completed"
+        self.query_one("#btn_export", Button).disabled = self._exporting or category != "completed"
 
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
+        self._detail_request = None
+        self._detail_key = None
         self._detail_text = message
         self.query_one("#btn_stop_job", Button).disabled = True
         self.query_one("#btn_export", Button).disabled = True
@@ -507,18 +529,65 @@ class HistoryScreen(Screen):
         contents = b"".join(reversed(blocks)).decode("utf-8", errors="replace")
         return "\n".join(contents.splitlines()[-line_count:])
 
-    def _render_detail(self, meta: dict) -> None:
+    def _render_detail(self, meta: dict, *, open_log: bool = True) -> None:
         category = self._category(str(meta.get("status", "")))
-        text = self._log_text(meta, category)
+        key = (str(meta.get("job_id", "")), category)
+        if key != self._detail_key:
+            self._detail_key = key
+            self._detail_request = None
+            message = {
+                "in_progress": "Job logs are available after the job finishes.",
+                "completed": "Select the job to open its log.",
+                "failed": "Select the job to open its log.",
+            }.get(category, "Select a job to view its log.")
+            self._detail_text = tr(message)
+            self.query_one("#detail", Static).update(self._detail_text)
+            self.query_one("#information", Static).update("")
+        if category == "in_progress" or not open_log:
+            if self._detail_request is None:
+                self._render_result(meta, category)
+            return
+        if self._detail_request is not None:
+            return
+        self._detail_request = meta
+        self._detail_text = tr("Reading job log…")
+        self.query_one("#detail", Static).update(self._detail_text)
+        if not self._detail_loading:
+            self._detail_loading = True
+            self._load_detail(meta)
+
+    @work(thread=True, group="history-detail")
+    def _load_detail(self, meta: dict) -> None:
+        category = self._category(str(meta.get("status", "")))
+        try:
+            text = self._log_text(meta, category)
+            information = self._completed_information(meta) if category == "completed" else ""
+            prepared = (
+                self._output_data_path(meta)
+                if category == "completed" and (meta.get("spec") or {}).get("run_inference") is False
+                else None
+            )
+        except Exception as exc:
+            text, information, prepared = f"Could not load job detail: {exc}", "", None
+        if not get_current_worker().is_cancelled:
+            self.app.call_from_thread(self._apply_detail, meta, category, text, information, prepared)
+
+    def _apply_detail(
+        self, meta: dict, category: str, text: str, information: Table | str, prepared: Path | None
+    ) -> None:
+        self._detail_loading = False
+        if self._detail_request is not meta:
+            if self._detail_request is not None:
+                self._detail_loading = True
+                self._load_detail(self._detail_request)
+            return
         if text != self._detail_text:
             self._detail_text = text
             self.query_one("#detail", Static).update(text)
-        self._render_result(meta, category)
-        information = self.query_one("#information", Static)
-        if category != "completed":
-            information.update("")
-            return
-        information.update(self._completed_information(meta))
+        self._render_result(meta, category, prepared, text)
+        widget = self.query_one("#information", Static)
+        if widget.content != information:
+            widget.update(information)
 
     def _completed_information(self, meta: dict) -> Table | str:
         job_id = str(meta.get("job_id", ""))
@@ -576,7 +645,8 @@ class HistoryScreen(Screen):
         except OSError as exc:
             return f"Could not read stdout log {path}: {exc}"
         header = f"{path}\n{'-' * min(len(str(path)), 80)}"
-        return f"{header}\n{tail or '(log is empty)'}"
+        body = tail if tail.strip() else tr("The log file is empty.")
+        return f"{header}\n{body}"
 
     @staticmethod
     def _format_sequence(sequence: str) -> str:
@@ -656,18 +726,18 @@ class HistoryScreen(Screen):
             table.add_row("—", "—", "No sequence information in job output")
         return table
 
-    def _render_result(self, meta: dict, category: str) -> None:
+    def _render_result(
+        self, meta: dict, category: str, prepared_input: Path | None = None, log_text: str = ""
+    ) -> None:
         result = self.query_one("#result", Static)
         result.remove_class("success", "failed", "running")
         if category == "completed":
             output = (meta.get("paths") or {}).get("output") or "Unavailable"
             output_label = "Output"
-            if (meta.get("spec") or {}).get("run_inference") is False:
-                prepared_input = self._output_data_path(meta)
-                if prepared_input is not None:
-                    output = str(prepared_input)
-                    output_label = tr("Prepared AF3 input")
-            elapsed = self._elapsed_seconds(meta)
+            if prepared_input is not None:
+                output = str(prepared_input)
+                output_label = tr("Prepared AF3 input")
+            elapsed = self._elapsed_seconds(meta, log_text)
             runtime = self._format_duration(elapsed) if elapsed is not None else "—"
             result.add_class("success")
             job_id = meta.get("dsub_job_id") or meta.get("job_id") or "?"
@@ -709,16 +779,6 @@ class HistoryScreen(Screen):
             return
         result.update("[bold]EXAMPLE JOB[/bold] · Clone and reuse to run this example.")
 
-    def _refresh_selected_detail(self) -> None:
-        if self._selected_id is None:
-            return
-        meta = next(
-            (item for item in self._metas if str(item.get("job_id", "")) == self._selected_id),
-            None,
-        )
-        if meta is not None and self._category(str(meta.get("status", ""))) == "in_progress":
-            self._render_detail(meta)
-
     def _animate_running_rows(self) -> None:
         self._spinner_frame = (self._spinner_frame + 1) % 10
         lv = self.query_one("#job_list", ListView)
@@ -733,7 +793,7 @@ class HistoryScreen(Screen):
                 label.update(text)
                 label._af3_row_text = text
 
-    @work(thread=True, name="history-status-sync")
+    @work(thread=True, name="history-status-sync", group="history-status")
     def _sync_donau_statuses(self) -> None:
         if not self._status_sync_lock.acquire(blocking=False):
             return
@@ -1028,14 +1088,33 @@ class HistoryScreen(Screen):
                 "Only completed jobs can be exported", severity="warning"
             )
             return
-        job_id = str(meta.get("job_id") or "")
+        if self._exporting:
+            return
+        self._exporting = True
+        self._set_detail_refresh_enabled(meta)
+        self._run_export(str(meta.get("job_id") or ""))
+
+    @work(thread=True, group="history-export")
+    def _run_export(self, job_id: str) -> None:
         try:
             job_dir = self.store.job_dir_for(job_id).resolve()
             if job_dir.parent != self.store.root.resolve():
                 raise ValueError("Job path is outside the job store")
             archive_path = export_server_archive(job_dir, self.store.read_meta(job_dir))
         except Exception as exc:
-            self.notify(f"Export failed: {exc}", severity="error")
+            if not get_current_worker().is_cancelled:
+                self.app.call_from_thread(self._export_finished, None, str(exc))
+            return
+        if not get_current_worker().is_cancelled:
+            self.app.call_from_thread(self._export_finished, archive_path)
+
+    def _export_finished(self, archive_path: Path | None, error: str = "") -> None:
+        self._exporting = False
+        meta = self._selected_meta()
+        if meta is not None:
+            self._set_detail_refresh_enabled(meta)
+        if archive_path is None:
+            self.notify(f"Export failed: {error}", severity="error")
             return
         try:
             self.app.copy_to_clipboard(str(archive_path))
