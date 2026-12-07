@@ -1,4 +1,5 @@
 # General application defaults.
+language: zh
 json:
   dialect: alphafold3
   version: 1

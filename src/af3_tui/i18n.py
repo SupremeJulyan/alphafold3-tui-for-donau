@@ -5,6 +5,11 @@ from __future__ import annotations
 from af3_tui.backend.config import load_defaults
 
 _ZH = {
+    "Separate multiple seeds with commas.": "多个 Seed 用 , 隔开。",
+    "Seed count": "Seed 数量",
+    "Seed count must be a positive integer.": "Seed 数量必须为正整数。",
+    "Enter comma-separated integer seeds.": "请输入以逗号分隔的整数 Seed。",
+    "Seed count must match the number of seeds.": "Seed 数量必须与输入的 Seed 个数一致。",
     "Select a job to view its log.": "请选择作业以查看日志。",
     "Reading job log…": "正在读取作业日志…",
     "The log file is empty.": "日志文件为空。",

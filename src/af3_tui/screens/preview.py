@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+import random
 from typing import Optional
 
 from textual.app import ComposeResult
@@ -44,7 +45,15 @@ class PreviewScreen(Screen):
     .form-row Label { width: 24; color: $text-muted; }
     .form-row Input, .form-row Select { width: 1fr; }
     .seed-row { align-vertical: middle; }
-    #name_hint, #seed_hint { height: auto; color: $text-muted; padding-left: 28; }
+    .seed-row Label { height: 3; content-align: left middle; }
+    #seed_count_label { width: 12; }
+    #seed_count { width: 8; margin-right: 2; }
+    #seed_value_label { width: 12; }
+    #seed_auto { margin-left: 1; }
+    #seed_auto_label { width: 6; margin-left: 1; }
+    #name_hint, #seed_hint { height: auto; color: $text-muted; }
+    #name_hint { padding-left: 28; }
+    #seed_hint { padding-left: 12; margin-bottom: 1; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
     #quota { height: auto; text-style: bold; }
     #quota { margin-bottom: 1; }
@@ -64,7 +73,7 @@ class PreviewScreen(Screen):
             job.name = datetime.now().strftime("%Y-%m-%d_%H:%M")
 
     def compose(self) -> ComposeResult:
-        seeds = str(self.job.model_seeds[0]) if self.job.model_seeds else ""
+        seeds = ",".join(str(seed) for seed in self.job.model_seeds)
         seed_auto = not self.job.model_seeds
         with VerticalScroll(id="preview_body"):
             with Horizontal(classes="form-row"):
@@ -86,16 +95,18 @@ class PreviewScreen(Screen):
                     id="af3_version",
                 )
             with Horizontal(classes="form-row seed-row"):
-                yield Label(tr("Seed"))
+                yield Label(tr("Seed count"), id="seed_count_label")
+                yield Input(value=str(len(self.job.model_seeds) or 1), id="seed_count", type="integer")
+                yield Label(tr("Seed"), id="seed_value_label")
                 yield Input(value=seeds, id="model_seed", placeholder=tr("Automatic"))
                 yield Switch(value=seed_auto, id="seed_auto")
-                yield Label(tr("Automatic"))
+                yield Label(tr("Automatic"), id="seed_auto_label")
             yield Static(
                 tr(
                     "Seed range: {minimum}–{maximum}.",
                     minimum=SEED_MIN,
                     maximum=SEED_MAX,
-                ),
+                ) + "  " + tr("Separate multiple seeds with commas."),
                 id="seed_hint",
             )
             if self.job.can_use_sharded_search:
@@ -187,15 +198,22 @@ class PreviewScreen(Screen):
             self.notify(tr("Queue is required"), severity="warning")
             return False
 
+        try:
+            seed_count = int(self.query_one("#seed_count", Input).value.strip())
+            if not 1 <= seed_count <= SEED_MAX + 1:
+                raise ValueError
+        except ValueError:
+            self.notify(tr("Seed count must be a positive integer."), severity="error")
+            return False
         if self._seed_auto():
-            seeds: list[int] = []
+            seeds = random.sample(range(SEED_MIN, SEED_MAX + 1), seed_count)
         else:
             raw_seeds = self.query_one("#model_seed", Input).value.strip()
             try:
-                seeds = [int(raw_seeds)]
+                seeds = [int(value.strip()) for value in raw_seeds.split(",")]
             except ValueError:
                 self.notify(
-                    tr("Model seed must be a single integer"),
+                    tr("Enter comma-separated integer seeds."),
                     severity="error",
                 )
                 return False
@@ -205,6 +223,10 @@ class PreviewScreen(Screen):
                     severity="error",
                 )
                 return False
+
+        if len(seeds) != seed_count:
+            self.notify(tr("Seed count must match the number of seeds."), severity="error")
+            return False
 
         self.job.af3_version = self.query_one("#af3_version", Select).value
         self.job.run_inference = True
@@ -286,7 +308,6 @@ class PreviewScreen(Screen):
             from af3_tui.screens.history import HistoryScreen
 
             history = HistoryScreen(self.job)
-            self.app.pop_screen()
-            self.app.push_screen(history)
+            self.app.switch_screen(history)
             return history
         return None
