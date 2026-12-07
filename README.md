@@ -1,8 +1,7 @@
 # af3-tui for Donau
 
 An independent terminal client for submitting AlphaFold 3 jobs to Donau via
-`dsub`. It can import AlphaFold Server job JSON. This project has no affiliation
-with or endorsement from Google DeepMind.
+`dsub`. It can import AlphaFold Server job JSON. 
 
 ## Install
 
