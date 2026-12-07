@@ -849,8 +849,6 @@ class ComposeScreen(Screen):
             self._submit_imported_jobs()
             return
 
-        for job in imported:
-            job.model_seeds = job.model_seeds[:1]
         self.load_spec(imported[0])
         additional = imported[1:]
         saved_additional = 0
@@ -1052,14 +1050,7 @@ class ComposeScreen(Screen):
         elif bid == "btn_import_confirm":
             if self._parse_import():
                 imported = list(self._import_jobs)
-                if any(len(job.model_seeds) > 1 for job in imported):
-                    count = sum(max(1, len(job.model_seeds)) for job in imported)
-                    self.app.push_screen(
-                        BulkSubmitConfirmScreen(count, split_seeds=True),
-                        lambda split: self._finish_import(imported, split),
-                    )
-                else:
-                    self._finish_import(imported, False)
+                self._finish_import(imported, False)
 
         elif bid == "btn_import_cancel":
             self._close_import_form()
