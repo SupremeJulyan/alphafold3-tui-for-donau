@@ -6,16 +6,18 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Thread
 from typing import Any, Optional
 
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.models import EntityType, JobSpec
 from af3_tui.backend.store import JobStore, parse_bh_job_id
+from af3_tui.backend.timing import format_timing
 
 
 @dataclass
@@ -25,6 +27,7 @@ class SubmitResult:
     dsub_job_id: Optional[str]
     message: str
     dry_run: bool = False
+    background: bool = False
 
 
 def _utc_now() -> str:
@@ -131,8 +134,6 @@ class DsubSubmitter:
         *,
         dry_run: bool = False,
         job_dir: Optional[Path] = None,
-        cancelled: Optional[Callable[[], bool]] = None,
-        on_preparation_submitted: Optional[Callable[[SubmitResult], None]] = None,
     ) -> SubmitResult:
         if not spec.entities:
             return SubmitResult(
@@ -186,56 +187,108 @@ class DsubSubmitter:
                 dry_run=True,
             )
 
-        if preparation_dir is not None:
-            result = self._submit_materialized(store, preparation_dir)
-            dependency = result.dsub_job_id
-            if not result.ok or dependency is None:
-                message = f"Could not submit preprocessing or obtain its job ID: {result.message}"
-                store.update_status(job_dir, "submit_failed", extra={"submit_output": message})
-                return SubmitResult(False, job_dir, None, message)
-            store.update_status(
-                job_dir, "running", extra={"preparation_dsub_job_id": dependency}
-            )
-            if on_preparation_submitted is not None:
-                on_preparation_submitted(SubmitResult(True, job_dir, dependency, result.message))
-
-            try:
-                self._wait_for_preparation(store, preparation_dir, dependency, cancelled)
-                if prepared_input is None or not prepared_input.is_file():
-                    raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
-            except RuntimeError as exc:
-                store.update_status(job_dir, "submit_failed", extra={"submit_output": str(exc)})
-                return SubmitResult(False, job_dir, None, str(exc))
+        if preparation_dir is not None and prepared_input is not None:
+            return self._start_workflow(store, job_dir, preparation_dir, prepared_input)
 
         return self._submit_materialized(store, job_dir, uses_bh_launcher=spec.uses_bh_launcher)
 
-    def _wait_for_preparation(
-        self,
-        store: JobStore,
-        job_dir: Path,
-        job_id: str,
-        cancelled: Optional[Callable[[], bool]],
-    ) -> None:
+    def _start_workflow(
+        self, store: JobStore, job_dir: Path, preparation_dir: Path, prepared_input: Path
+    ) -> SubmitResult:
+        log_path = job_dir / "submission_worker.log"
+        store.update_status(job_dir, "pending", extra={"workflow_log": str(log_path)})
+        command = [
+            sys.executable, "-m", "af3_tui.backend.submission_worker",
+            str(job_dir.resolve()), str(preparation_dir.resolve()), str(prepared_input),
+            self.dsub_bin, self.djob_bin,
+        ]
+        try:
+            with log_path.open("ab") as log:
+                process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            message = f"Could not start background submission: {exc}"
+            store.update_status(job_dir, "submit_failed", extra={"submit_output": message})
+            return SubmitResult(False, job_dir, None, message)
+
+        # Reap the child while the TUI is open, without waiting for it on exit.
+        Thread(target=process.wait, daemon=True).start()
+        return SubmitResult(
+            True, job_dir, None, "Background submission started.", background=True
+        )
+
+    def run_workflow(
+        self, store: JobStore, job_dir: Path, preparation_dir: Path, prepared_input: Path
+    ) -> int:
+        search = None
+        try:
+            result = self._submit_materialized(store, preparation_dir)
+            dependency = result.dsub_job_id
+            if not result.ok or dependency is None:
+                raise RuntimeError(f"Could not submit preprocessing or obtain its job ID: {result.message}")
+            store.update_status(job_dir, "running", extra={"preparation_dsub_job_id": dependency})
+            search = {}  # Submitted, but duration is unknown until Donau reports a final state.
+            search = self._wait_for_job(dependency, "preprocessing")
+            state = search["state"]
+            status = self.local_status(state)
+            store.update_status(preparation_dir, status, extra=self._scheduler_fields(search))
+            if status == "failed":
+                raise RuntimeError(f"Preprocessing job {dependency} ended in state {state}")
+            if not prepared_input.is_file():
+                raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
+            result = self._submit_materialized(store, job_dir, uses_bh_launcher=True)
+            if not result.ok or result.dsub_job_id is None:
+                raise RuntimeError(f"Could not submit inference or obtain its job ID: {result.message}")
+        except Exception as exc:
+            summary = format_timing(search, None, succeeded=False)
+            print(summary, flush=True)
+            store.update_status(job_dir, "submit_failed", extra={
+                "submit_output": str(exc), "timing_summary": summary,
+            })
+            raise
+
+        print(result.message, flush=True)
+        try:
+            inference = self._wait_for_job(result.dsub_job_id, "inference", interval=10, error_limit=12)
+        except RuntimeError as exc:
+            # A monitoring error does not mean the submitted Donau job failed.
+            print(f"Workflow timing unavailable: {exc}", file=sys.stderr, flush=True)
+            return 1
+        status = self.local_status(inference["state"])
+        summary = format_timing(search, inference, succeeded=status == "completed")
+        print(summary, flush=True)
+        store.update_status(job_dir, status, extra={
+            **self._scheduler_fields(inference), "timing_summary": summary,
+        })
+        return 0 if status == "completed" else 1
+
+    @staticmethod
+    def _scheduler_fields(info: dict[str, Any]) -> dict[str, Any]:
+        fields = {
+            "donau_state": "state", "scheduler_start_time": "start_time",
+            "scheduler_end_time": "end_time", "job_wallclock_duration": "wallclock_duration",
+        }
+        return {target: info[source] for target, source in fields.items() if info.get(source) is not None}
+
+    def _wait_for_job(
+        self, job_id: str, stage: str, *, interval: int = 5, error_limit: int = 3
+    ) -> dict[str, Any]:
         consecutive_errors = 0
-        while cancelled is None or not cancelled():
+        while True:
             try:
-                state = self.query_status(job_id)
-                status = self.local_status(state)
+                info = self.query_job_info(job_id)
+                status = self.local_status(info["state"])
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                 consecutive_errors += 1
-                if consecutive_errors >= 3:
-                    raise RuntimeError(f"Could not check preprocessing job {job_id}: {exc}") from exc
+                if consecutive_errors >= error_limit:
+                    raise RuntimeError(f"Could not check {stage} job {job_id}: {exc}") from exc
             else:
                 consecutive_errors = 0
                 if status != "running":
-                    store.update_status(job_dir, status, extra={"donau_state": state})
-                    if status == "failed":
-                        raise RuntimeError(f"Preprocessing job {job_id} ended in state {state}")
-                    if cancelled is None or not cancelled():
-                        return
-                    break
-            time.sleep(5)
-        raise RuntimeError(f"Stopped waiting for preprocessing job {job_id}")
+                    return info
+            time.sleep(interval)
 
     def _submit_materialized(
         self,

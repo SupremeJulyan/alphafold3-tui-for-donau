@@ -21,13 +21,15 @@ from af3_tui.backend.exporter import export_server_archive
 from af3_tui.backend.json_builder import import_any_json
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore
+from af3_tui.backend.timing import TIMING_LINE
 from af3_tui.i18n import tr
 
 
+PHASE_LABELS = {"searching": "Searching", "inferring": "Running inference"}
 HISTORY_STATUSES = (
     ("Completed", "completed"),
     ("Saved draft", "saved_draft"),
-    ("In progress", "in_progress"),
+    *((label, phase) for phase, label in PHASE_LABELS.items()),
     ("Failed", "failed"),
 )
 
@@ -150,7 +152,7 @@ class HistoryScreen(Screen):
         self._log_cache: dict[tuple[str, int, int], str] = {}
         self._detail_text: str | None = None
         self._detail_request: dict | None = None
-        self._detail_key: tuple[str, str] | None = None
+        self._detail_key: tuple[str, str, str] | None = None
         self._detail_loading = False
         self._exporting = False
         self._information_cache: dict[str, tuple[Path, int, int, Table]] = {}
@@ -289,6 +291,38 @@ class HistoryScreen(Screen):
             for spec in specs
         ]
 
+    def _job_phase(self, meta: dict) -> str:
+        spec = meta.get("spec") or {}
+        if spec.get("run_inference") is False:
+            return "searching"
+        if spec.get("af3_version") == "bh":
+            waiting_for_search = not meta.get("dsub_job_id") and (
+                meta.get("workflow_log") or meta.get("preparation_dsub_job_id")
+            )
+            return "searching" if waiting_for_search else "inferring"
+        if meta.get("search_required"):
+            # Combined jobs pass the prepared input straight from search to inference.
+            paths = meta.get("paths") or {}
+            input_path = paths.get("json") or (str(meta.get("name") or "af3_job") + ".json")
+            input_name = Path(input_path).name
+            prepared = self.store.job_dir_for(meta["job_id"]) / "local_af3_tmp" / input_name
+            if not prepared.is_file():
+                return "searching"
+        return "inferring"
+
+    def _history_jobs(self) -> list[dict]:
+        return [
+            {**meta, "phase": self._job_phase(meta)}
+            if self._category(str(meta.get("status", ""))) == "in_progress" else meta
+            for meta in self.store.list_jobs(summary_only=True)
+        ]
+
+    def _display_category(self, meta: dict) -> str:
+        category = self._category(str(meta.get("status", "")))
+        if category == "in_progress":
+            return meta.get("phase") or self._job_phase(meta)
+        return category
+
     def action_refresh(self) -> None:
         self._load_history()
 
@@ -296,7 +330,7 @@ class HistoryScreen(Screen):
     def _load_history(self) -> None:
         worker = get_current_worker()
         try:
-            jobs = self.store.list_jobs(summary_only=True)
+            jobs = self._history_jobs()
         except (OSError, ValueError) as exc:
             if not worker.is_cancelled:
                 self.app.call_from_thread(self.notify, f"Could not load history: {exc}", severity="error")
@@ -318,7 +352,7 @@ class HistoryScreen(Screen):
         self._filtered = [
             meta
             for meta in self._history_snapshot
-            if (filter_status == "all" or self._category(str(meta.get("status", ""))) == filter_status)
+            if (filter_status == "all" or self._display_category(meta) == filter_status)
             and (
                 not search
                 or search in str(meta.get("name", "")).casefold()
@@ -368,7 +402,7 @@ class HistoryScreen(Screen):
             meta = self._metas[selected_index]
             self._selected_id = selected_id
             self._set_detail_refresh_enabled(meta)
-            self._render_detail(meta, open_log=False)
+            self._render_detail(meta, open_log=self._detail_request is not None)
             lv.index = selected_index
 
     @staticmethod
@@ -392,7 +426,13 @@ class HistoryScreen(Screen):
     def _elapsed_seconds(self, meta: dict, log_text: str = "") -> int | None:
         status = self._category(str(meta.get("status", "")))
         if status in {"completed", "failed"}:
-            for line in reversed(log_text.splitlines()):
+            lines = log_text.splitlines()
+            lines.append(str(meta.get("timing_summary") or ""))
+            for line in reversed(lines):
+                summary = TIMING_LINE.fullmatch(line.strip())
+                if summary:
+                    return int(summary[1]) if summary[1] is not None else None
+                # Older jobs logged the Bash time output.
                 match = re.fullmatch(r"real[ \t]+([0-9]+(?:\.[0-9]+)?)", line.strip())
                 if match:
                     return int(match[1].split(".", 1)[0])
@@ -424,12 +464,13 @@ class HistoryScreen(Screen):
         category = self._category(status)
         labels = {
             "completed": "Succeeded",
-            "in_progress": "In progress",
             "failed": "Failed",
+            **PHASE_LABELS,
             "saved_draft": "Saved draft",
             "examples": "Example",
         }
-        status_label = tr(labels.get(category, status.replace("_", " ").title() or "Unknown"))
+        label = labels.get(self._display_category(meta), status.replace("_", " ").title() or "Unknown")
+        status_label = tr(label)
         if category == "in_progress":
             elapsed_label = "—"
             if not meta.get("scheduler_start_time") and (
@@ -437,7 +478,7 @@ class HistoryScreen(Screen):
                 or str(meta.get("donau_state", "")).upper()
                 in {"SUBMITTED", "PENDING", "WAITING", "QUEUED", "SUSPENDED"}
             ):
-                elapsed_label = "Waiting"
+                elapsed_label = tr("Waiting")
         elif category in {"completed", "failed"}:
             elapsed = self._elapsed_seconds(meta)
             elapsed_label = self._format_duration(elapsed) if elapsed is not None else "—"
@@ -529,7 +570,7 @@ class HistoryScreen(Screen):
 
     def _render_detail(self, meta: dict, *, open_log: bool = True) -> None:
         category = self._category(str(meta.get("status", "")))
-        key = (str(meta.get("job_id", "")), category)
+        key = (str(meta.get("job_id", "")), category, str(meta.get("timing_summary") or ""))
         if key != self._detail_key:
             self._detail_key = key
             self._detail_request = None
@@ -617,6 +658,13 @@ class HistoryScreen(Screen):
         return table
 
     def _log_text(self, meta: dict, category: str) -> str:
+        text = self._scheduler_log_text(meta, category)
+        summary = str(meta.get("timing_summary") or "")
+        if TIMING_LINE.fullmatch(summary) and summary not in text.splitlines():
+            return f"{text.rstrip()}\n{summary}"
+        return text
+
+    def _scheduler_log_text(self, meta: dict, category: str) -> str:
         if category == "examples":
             return "Example job — choose Clone and reuse to duplicate it."
         if category == "saved_draft":
@@ -767,8 +815,9 @@ class HistoryScreen(Screen):
                 "\n" + tr("Preparation job ID: {job_id}", job_id=dependency)
                 if dependency else ""
             )
+            phase_label = tr(PHASE_LABELS[self._display_category(meta)])
             result.update(
-                f"[bold yellow]{job_id} JOB RUNNING[/bold yellow] · "
+                f"[bold yellow]{job_id} {phase_label}[/bold yellow] · "
                 f"[bold]Donau state:[/bold] {state}{dependency_text}"
             )
             return
@@ -819,7 +868,14 @@ class HistoryScreen(Screen):
         changed = False
         errors = []
         active_statuses = {"submitted", "running", "queued", "waiting", "pending"}
-        for meta in self.store.list_jobs(summary_only=True):
+        previous_jobs = {meta["job_id"]: meta for meta in self._history_snapshot}
+        for meta in self._history_jobs():
+            previous = previous_jobs.get(meta["job_id"])
+            if previous is not None and (
+                previous.get("timing_summary") != meta.get("timing_summary")
+                or (previous.get("phase") and previous != meta)
+            ):
+                changed = True
             dsub_job_id = meta.get("dsub_job_id")
             if not dsub_job_id or str(meta.get("status", "")).lower() not in active_statuses:
                 continue

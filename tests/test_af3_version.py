@@ -153,7 +153,8 @@ def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypat
     assert calls == [(["dsub", "--script", "job_run.sh"], result.job_dir)]
     assert len(store.list_jobs()) == 1
     rendered = (result.job_dir / "job_run.sh").read_text()
-    assert rendered.index("run_data_pipline_from_shards.py") < rendered.index("time -p run_alphafold")
+    assert rendered.index("run_stage search") < rendered.index("run_stage inference run_alphafold")
+    assert "time -p" not in rendered
     assert "--output local_af3_tmp/single-job.json" in rendered
     assert "--json_path=local_af3_tmp/single-job.json" in rendered
     assert "--run_data_pipeline" not in rendered
@@ -192,45 +193,55 @@ def test_bh_waits_for_preprocessing(tmp_path, monkeypatch, final_state, write_ou
         return calls[0][1] / "output" / "af3_job.json"
 
     def query(job_id):
+        if job_id == "12342":
+            assert len(calls) == 2
+            return {"state": "SUCCEEDED", "wallclock_duration": 50}
         assert job_id == "12341"
         assert len(calls) == 1
         state = next(statuses)
         if state == final_state and write_output:
             prepared_path().write_text("{}")
-        return state
+        return {"state": state, "wallclock_duration": 10}
 
     monkeypatch.setattr(dsub.subprocess, "run", run)
-    monkeypatch.setattr(submitter, "query_status", query)
+    monkeypatch.setattr(submitter, "query_job_info", query)
     spec = JobSpec(
         af3_version="bh", entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")]
     )
-    started = []
+    from af3_tui.backend import submission_worker
 
-    def on_preparation_submitted(result):
-        assert len(calls) == 1
-        assert result.dsub_job_id == "12341"
-        assert store.read_meta(result.job_dir)["status"] == "running"
-        assert [meta["job_id"] for meta in store.list_jobs()] == [result.job_dir.name]
-        started.append(result.job_dir)
+    def start_workflow(store, job_dir, preparation_dir, prepared_input):
+        monkeypatch.setattr(submission_worker, "DsubSubmitter", lambda store: submitter)
+        monkeypatch.setattr(submission_worker.sys, "argv", [
+            "submission_worker", str(job_dir), str(preparation_dir), str(prepared_input),
+            submitter.dsub_bin, submitter.djob_bin,
+        ])
+        if expected_ok:
+            assert submission_worker.main() == 0
+        else:
+            with pytest.raises(RuntimeError, match="ended in state FAILED|output is missing"):
+                submission_worker.main()
+        return job_dir
 
-    result = submitter.submit(spec, on_preparation_submitted=on_preparation_submitted)
-    assert started == [result.job_dir]
-    assert result.ok is expected_ok
+    monkeypatch.setattr(submitter, "_start_workflow", start_workflow)
+    job_dir = submitter.submit(spec)
     assert calls[0][0] == ["dsub", "--script", "job_run.sh"]
-    actual = store.read_meta(result.job_dir)
+    actual = store.read_meta(job_dir)
     assert actual["preparation_dsub_job_id"] == "12341"
     preparation_dir = calls[0][1]
     preparation_meta = store.read_meta(preparation_dir)
     assert preparation_meta.pop("hidden_from_history") is True
     store.write_meta(preparation_dir, preparation_meta)
-    assert [meta["job_id"] for meta in store.list_jobs()] == [result.job_dir.name]
+    assert [meta["job_id"] for meta in store.list_jobs()] == [job_dir.name]
     assert len(store.list_jobs(include_hidden=True)) == 2
     if expected_ok:
         assert len(calls) == 2
-        assert result.dsub_job_id == "12342"
+        assert actual["dsub_job_id"] == "12342"
+        assert actual["timing_summary"] == "AF3 timing: search=10s inference=50s total=60s status=success"
     else:
         assert len(calls) == 1
         assert actual["status"] == "submit_failed"
+        assert actual["timing_summary"] == "AF3 timing: search=10s inference=- total=10s status=failed"
 
 
 @pytest.mark.parametrize("customized", [False, True])

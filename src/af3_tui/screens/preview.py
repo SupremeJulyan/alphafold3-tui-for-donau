@@ -249,47 +249,28 @@ class PreviewScreen(Screen):
         self._submitting = True
         self._refresh_submit_state()
         self.query_one("#result", Static).update(tr("Submitting to Donau."))
-        # The workflow continues when the preview is popped after preprocessing is submitted.
         self.app.run_worker(partial(self._submit_job, self.job.model_copy(deep=True)), thread=True)
 
     def _submit_job(self, spec: JobSpec) -> None:
         worker = get_current_worker()
         app = self.app
-        history = None
-
-        def preparation_submitted(result: SubmitResult) -> None:
-            nonlocal history
-            if not worker.is_cancelled:
-                history = app.call_from_thread(self._submission_finished, result)
-
-        def finish(result: Optional[SubmitResult], error: str = "") -> None:
-            if history is None:
-                self._submission_finished(result, error)
-                return
-            if app.screen is history:
-                history.action_refresh()
-            if result is None or not result.ok:
-                app.notify(error if result is None else result.message, severity="error")
 
         try:
             job_template_path(spec)
             save_user_settings({"dsub": {"queue": spec.dsub.queue}})
             if self._on_queue_saved is not None and not worker.is_cancelled:
                 app.call_from_thread(self._on_queue_saved, spec.dsub.queue)
-            result = DsubSubmitter().submit(
-                spec, cancelled=lambda: worker.is_cancelled,
-                on_preparation_submitted=preparation_submitted,
-            )
+            result = DsubSubmitter().submit(spec)
         except Exception as exc:
             if not worker.is_cancelled:
-                app.call_from_thread(finish, None, str(exc))
+                app.call_from_thread(self._submission_finished, None, str(exc))
         else:
             if not worker.is_cancelled:
-                app.call_from_thread(finish, result)
+                app.call_from_thread(self._submission_finished, result)
 
     def _submission_finished(
         self, result: Optional[SubmitResult], error: str = ""
-    ):
+    ) -> None:
         self._submitting = False
         self._refresh_submit_state()
         if result is None:
@@ -302,12 +283,11 @@ class PreviewScreen(Screen):
             f"dsub_job_id: {result.dsub_job_id}\n"
             f"{result.message}"
         )
+        if result.background:
+            msg = f"{tr(result.message)}\njob_dir: {result.job_dir}"
         self.query_one("#result", Static).update(msg)
         self.notify(msg.split("\n")[0], severity="information" if result.ok else "error")
         if result.ok:
             from af3_tui.screens.history import HistoryScreen
 
-            history = HistoryScreen(self.job)
-            self.app.switch_screen(history)
-            return history
-        return None
+            self.app.switch_screen(HistoryScreen(self.job))

@@ -8,6 +8,41 @@
 
 set -e
 
+stage_started=0
+active_stage=
+search_time=-
+inference_time=-
+total_time=0
+
+finish_stage() {
+    [[ -n $active_stage ]] || return 0
+    local elapsed=$((SECONDS - stage_started))
+    case "$active_stage" in
+        search) search_time="${elapsed}s" ;;
+        inference) inference_time="${elapsed}s" ;;
+    esac
+    total_time=$((total_time + elapsed))
+    active_stage=
+}
+
+run_stage() {
+    active_stage=$1
+    shift
+    stage_started=$SECONDS
+    "$@"
+    finish_stage
+}
+
+report_timing() {
+    local exit_code=$1 outcome=success
+    if (( exit_code != 0 )); then outcome=failed; fi
+    finish_stage
+    printf "AF3 timing: search=%s inference=%s total=%ss status=%s\n" \
+        "$search_time" "$inference_time" "$total_time" "$outcome"
+    exit "$exit_code"
+}
+trap "report_timing \$?" EXIT
+
 OUTPUT_DIR={{ output_dir }}
 
 module use {{ module_use }}

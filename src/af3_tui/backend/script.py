@@ -145,7 +145,7 @@ def render_job_run_sh(
             if name in pipeline_flags:
                 pipeline_args.extend([pipeline_flags[name], value])
         commands.append(
-            'env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
+            'run_stage search env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
             '"${AF3_PYTHON_PREFIX}/bin/python" '
             + " ".join(quote(part) for part in pipeline_args)
         )
@@ -158,14 +158,10 @@ def render_job_run_sh(
             model_dir=model_dir,
             registry=registry,
         )
-        commands.append(" ".join([quote(af3_exec), *(quote(arg) for arg in cli_args)]))
-
-    timed_commands = "\n".join(f"time -p {command}" for command in commands)
-    if len(commands) > 1:
-        timed_commands = f"time -p {{\n{timed_commands}\n}}"
+        commands.append(" ".join(["run_stage inference", quote(af3_exec), *(quote(arg) for arg in cli_args)]))
 
     ctx: Dict[str, Any] = {
-        "commands": timed_commands,
+        "commands": "\n".join(commands),
         "dsub_name": dsub.name,
         "dsub_queue": dsub.queue,
         "dsub_nprocs": 576 if sharded else dsub.nprocs,
