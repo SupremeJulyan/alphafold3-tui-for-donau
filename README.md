@@ -39,13 +39,18 @@ Run without arguments to open the TUI. Submit without opening the interface:
 
 ```bash
 af3-tui submit --json input.json --version bh --queue q_app_cache
-af3-tui submit --json input.json --version hw
-af3-tui submit --json input.json --dry-run
+af3-tui submit --json input.json --version hw --queue q_app_cache
+af3-tui submit --json input.json --queue q_app_cache --dry-run
 af3-tui submit --help
 ```
 
+The CLI requires an explicit --queue for every job, including dry runs; it does not use a default queue.
 Names, sequences, ligands, copies, and all seeds are read from the input JSON.
 Use --db-dir and --shards-db-dir to override database roots (repeat for multiple
 roots), --model-dir for weights, and --jobs-root for job storage.
+Use --output DIR to write results to a specific directory (created if missing).
+Relative output paths are resolved from the current working directory; omitted
+--output keeps results in the job directory's output/ subdirectory.
+For example: af3-tui submit --json input.json --queue YOUR_QUEUE --output ./results
 BH preprocessing and inference submission continue in a background workflow.
 Interrupting the CLI does not cancel scheduler jobs already submitted.
