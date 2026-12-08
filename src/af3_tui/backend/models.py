@@ -217,6 +217,7 @@ class JobSpec(BaseModel):
     entities: List[EntitySpec] = Field(default_factory=list)
     model_seeds: List[int] = Field(default_factory=list)
     jobs_root: Optional[str] = None
+    output_dir: Optional[str] = None
     run_inference: bool = True
     af3_version: Literal["hw", "bh"] = "hw"
     use_sharded_search: bool = True

@@ -87,6 +87,7 @@ def render_job_run_sh(
     prepared_output: Optional[str] = None,
     registry: Optional[FlagRegistry] = None,
 ) -> str:
+    output_dir = spec.output_dir or output_dir
     template_path = job_template_path(spec)
     if spec.uses_bh_launcher:
         flags = (registry or FlagRegistry.from_config()).resolve_defaults(spec.flag_overrides)

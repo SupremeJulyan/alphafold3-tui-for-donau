@@ -167,7 +167,7 @@ class DsubSubmitter:
         preparation_dir = None
         prepared_input = None
         if spec.uses_bh_launcher and spec.inferred_run_data_pipeline:
-            preparation = spec.model_copy(update={"run_inference": False})
+            preparation = spec.model_copy(update={"run_inference": False, "output_dir": None})
             preparation_dir = store.create_job_dir(preparation)
             prepared_input = preparation_dir.resolve() / "output" / f"{spec.name}.json"
             store.materialize(preparation, job_dir=preparation_dir, prepared_output=prepared_input)

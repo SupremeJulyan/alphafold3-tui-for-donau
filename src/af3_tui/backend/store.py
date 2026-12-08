@@ -84,11 +84,13 @@ class JobStore:
         json_path = job_dir / "input" / json_name
         write_af3_json(spec, json_path)
 
+        output_path = Path(spec.output_dir).expanduser().resolve() if spec.output_dir else job_dir / "output"
+        output_path.mkdir(parents=True, exist_ok=True)
         write_job_run_sh(
             spec,
             job_dir / "job_run.sh",
             json_path=str(inference_input) if inference_input is not None else json_rel,
-            output_dir="./output",
+            output_dir=str(output_path) if spec.output_dir else "./output",
             prepared_output=str(prepared_output) if prepared_output is not None else None,
             tmp_base="./local_af3_tmp",
             registry=registry,
@@ -105,7 +107,7 @@ class JobStore:
                 "job_dir": str(job_dir),
                 "json": str(json_path),
                 "script": str(job_dir / "job_run.sh"),
-                "output": str(job_dir / "output"),
+                "output": str(output_path),
             },
         }
         if prepared_output is not None:
