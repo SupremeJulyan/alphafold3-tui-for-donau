@@ -101,13 +101,22 @@ print(result.job_dir)
 
 
 def test_history_refreshes_when_background_submission_fails(tmp_path, monkeypatch):
+    import asyncio
     from types import SimpleNamespace
 
     from af3_tui.backend.models import JobSpec
     from af3_tui.screens.history import HistoryScreen
 
     spec = JobSpec(jobs_root=str(tmp_path))
-    screen = HistoryScreen(spec)
+
+    async def create_screen():
+        return HistoryScreen(spec)
+
+    loop = asyncio.new_event_loop()
+    try:
+        screen = loop.run_until_complete(create_screen())
+    finally:
+        loop.close()
     job_dir = screen.store.create_job_dir(spec)
     screen.store.update_status(job_dir, "pending", extra={"workflow_log": "worker.log"})
     screen._history_snapshot = screen._history_jobs()

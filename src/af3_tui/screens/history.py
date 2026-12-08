@@ -25,7 +25,11 @@ from af3_tui.backend.timing import TIMING_LINE
 from af3_tui.i18n import tr
 
 
-PHASE_LABELS = {"searching": "Searching", "inferring": "Running inference"}
+PHASE_LABELS = {
+    "in_progress": "In progress",
+    "searching": "Searching",
+    "inferring": "Running inference",
+}
 HISTORY_STATUSES = (
     ("Completed", "completed"),
     ("Saved draft", "saved_draft"),
@@ -291,24 +295,17 @@ class HistoryScreen(Screen):
             for spec in specs
         ]
 
-    def _job_phase(self, meta: dict) -> str:
+    @staticmethod
+    def _job_phase(meta: dict) -> str:
         spec = meta.get("spec") or {}
+        if spec.get("af3_version") != "bh":
+            return "in_progress"
         if spec.get("run_inference") is False:
             return "searching"
-        if spec.get("af3_version") == "bh":
-            waiting_for_search = not meta.get("dsub_job_id") and (
-                meta.get("workflow_log") or meta.get("preparation_dsub_job_id")
-            )
-            return "searching" if waiting_for_search else "inferring"
-        if meta.get("search_required"):
-            # Combined jobs pass the prepared input straight from search to inference.
-            paths = meta.get("paths") or {}
-            input_path = paths.get("json") or (str(meta.get("name") or "af3_job") + ".json")
-            input_name = Path(input_path).name
-            prepared = self.store.job_dir_for(meta["job_id"]) / "local_af3_tmp" / input_name
-            if not prepared.is_file():
-                return "searching"
-        return "inferring"
+        waiting_for_search = not meta.get("dsub_job_id") and (
+            meta.get("workflow_log") or meta.get("preparation_dsub_job_id")
+        )
+        return "searching" if waiting_for_search else "inferring"
 
     def _history_jobs(self) -> list[dict]:
         return [

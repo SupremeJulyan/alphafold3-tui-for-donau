@@ -1,9 +1,8 @@
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 from textual.app import App
-from textual.widgets import Select
+from textual.widgets import Select, Static
 
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.screens.history import HistoryScreen, tr
@@ -22,7 +21,7 @@ def isolated_event_loop_policy():
         asyncio.set_event_loop_policy(original)
 
 
-def test_combined_job_changes_phase_when_prepared_input_appears(tmp_path, monkeypatch):
+def test_hw_job_remains_in_progress_when_prepared_input_appears(tmp_path):
     spec = JobSpec(
         name="combined",
         jobs_root=str(tmp_path),
@@ -30,21 +29,11 @@ def test_combined_job_changes_phase_when_prepared_input_appears(tmp_path, monkey
     )
     screen = HistoryScreen(spec)
     job_dir = screen.store.materialize(spec)
-    meta = screen.store.update_status(job_dir, "running", extra={"name": "renamed"})
-    # Exercise metadata written before the search flag was added too.
-    meta.pop("search_required")
-    screen.store.write_meta(job_dir, meta)
-    screen._history_snapshot = screen._history_jobs()
-    assert screen._history_snapshot[0]["phase"] == "searching"
+    screen.store.update_status(job_dir, "running", extra={"search_required": True})
+    assert screen._history_jobs()[0]["phase"] == "in_progress"
 
     (job_dir / "local_af3_tmp" / "combined.json").write_text("{}")
-    refreshes = []
-    app = SimpleNamespace(call_from_thread=lambda callback, *args: refreshes.append(args))
-    monkeypatch.setattr(HistoryScreen, "app", property(lambda self: app))
-    screen._query_and_sync_donau_statuses()
-
-    assert refreshes == [(True, [])]
-    assert screen._history_jobs()[0]["phase"] == "inferring"
+    assert screen._history_jobs()[0]["phase"] == "in_progress"
 
 
 def test_stage_filters_and_row_labels(tmp_path, monkeypatch):
@@ -56,15 +45,18 @@ def test_stage_filters_and_row_labels(tmp_path, monkeypatch):
     }
     inferring = {**searching, "job_id": "bh-inference", "dsub_job_id": "1002"}
     preparation_only = {
-        "job_id": "prepare-only", "status": "running", "spec": {"run_inference": False},
+        "job_id": "prepare-only", "status": "running",
+        "spec": {"af3_version": "bh", "run_inference": False},
     }
-    screen._history_snapshot = [searching, inferring, preparation_only]
+    hw = {"job_id": "hw", "status": "running", "spec": {"af3_version": "hw"}}
+    screen._history_snapshot = [searching, inferring, preparation_only, hw]
     monkeypatch.setattr(screen, "action_refresh", lambda: None)
     monkeypatch.setattr(screen, "_sync_donau_statuses", lambda: None)
 
     assert tr("Searching") in screen._row_label(searching)
     assert tr("Searching") in screen._row_label(preparation_only)
     assert tr("Running inference") in screen._row_label(inferring)
+    assert tr("In progress") in screen._row_label(hw)
 
     async def check_filters():
         app = App()
@@ -77,5 +69,10 @@ def test_stage_filters_and_row_labels(tmp_path, monkeypatch):
             status.value = "inferring"
             await pilot.pause()
             assert screen._filtered == [inferring]
+            status.value = "in_progress"
+            await pilot.pause()
+            assert screen._filtered == [hw]
+            screen._render_result(hw, "in_progress")
+            assert tr("In progress") in str(screen.query_one("#result", Static).content)
 
     asyncio.run(check_filters())

@@ -169,6 +169,7 @@ _ZH = {
     "Completed": "已完成",
     "Succeeded": "成功",
     "Saved draft": "草稿",
+    "In progress": "进行中",
     "Searching": "搜索中",
     "Running inference": "推理中",
     "Examples": "示例",

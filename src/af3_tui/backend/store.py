@@ -100,7 +100,6 @@ class JobStore:
             "created_at": _utc_now(),
             "status": "prepared",
             "dsub_job_id": None,
-            "search_required": spec.inferred_run_data_pipeline,
             "spec": spec.model_dump(mode="json"),
             "paths": {
                 "job_dir": str(job_dir),
@@ -260,12 +259,6 @@ class JobStore:
 
         meta = self.read_meta(job_dir)
         spec = meta.get("spec") or {}
-        if "search_required" not in meta and spec.get("entities"):
-            # Older jobs did not save this flag. Derive it once before trimming the spec.
-            try:
-                meta["search_required"] = JobSpec.model_validate(spec).inferred_run_data_pipeline
-            except ValueError:
-                pass
         meta["spec"] = {
             key: spec[key] for key in ("af3_version", "run_inference", "dsub") if key in spec
         }
