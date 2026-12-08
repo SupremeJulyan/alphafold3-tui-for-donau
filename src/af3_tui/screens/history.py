@@ -528,6 +528,16 @@ class HistoryScreen(Screen):
                 return None
             log_root = (Path.home() / "jobs" / "lx-run").resolve()
             log_dir = (log_root / scheduler_id).resolve()
+            for line in str(meta.get("submit_output") or "").splitlines():
+                try:
+                    response = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(response, dict) and response.get("directory"):
+                    candidate = Path(str(response["directory"])).expanduser().resolve()
+                    if candidate.parent == log_root:
+                        log_dir = candidate
+                        break
             path = (log_dir / "stdout.log").resolve()
             if log_dir.parent != log_root or path.parent != log_dir:
                 return None
@@ -787,7 +797,8 @@ class HistoryScreen(Screen):
             result.update(
                 f"[bold green]{job_id} JOB SUCCEEDED[/bold green] · "
                 f"[bold]Runtime:[/bold] {runtime}\n"
-                f"[bold]{output_label}:[/bold] {output}"
+                f"[bold]{output_label}:[/bold] {output}\n"
+                f"[bold]Log:[/bold] {self._stdout_path(meta) or 'Unavailable'}"
             )
             return
         if category == "failed":

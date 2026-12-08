@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from shlex import quote
 from typing import Any, Dict, List, Mapping, Optional
@@ -17,7 +18,10 @@ def _render_simple(template: str, ctx: Mapping[str, Any]) -> str:
     for key, val in ctx.items():
         rendered = rendered.replace("{{ " + key + " }}", str(val))
         rendered = rendered.replace("{{" + key + "}}", str(val))
-    return rendered
+    # Empty optional placeholders must not leave blank continuation lines.
+    return "\n".join(
+        line for line in rendered.split("\n") if line.strip() != "\\"
+    )
 
 
 def format_cli_args_block(cli_args: List[str]) -> str:
@@ -85,12 +89,35 @@ def render_job_run_sh(
 ) -> str:
     template_path = job_template_path(spec)
     if spec.uses_bh_launcher:
+        flags = (registry or FlagRegistry.from_config()).resolve_defaults(spec.flag_overrides)
+        databases = flags.get("db_dir") or []
+        if isinstance(databases, str):
+            databases = [databases]
+        database = flags.get("pdb_database_path") or (databases[0] if databases else "")
         return _render_simple(
             template_path.read_text(encoding="utf-8"),
             {
-                "queue": quote(spec.dsub.queue),
-                "input": quote(json_path),
-                "output": quote(output_dir),
+                "dsub_queue": quote(spec.dsub.queue),
+                "model_override": (
+                    "export AF3_MODEL_DIR=" + quote(spec.model_dir) + "\n"
+                    if spec.model_dir else ""
+                ),
+                "inference_model_dir": quote(str(spec.model_dir or flags.get("model_dir") or "")),
+                "inference_pdb_database_path": quote(str(database)),
+                "inference_use_cpu": "true",
+                "inference_run_data_pipeline": "true",
+                "inference_run_inference": str(spec.run_inference).lower(),
+                "inference_save_embeddings": str(bool(flags.get("save_embeddings", False))).lower(),
+                **{
+                    "inference_" + name: (
+                        "--set " + quote("model." + name + "=" + json.dumps(flags[name]))
+                        if flags.get(name) not in (None, "") else ""
+                    )
+                    for name in ("num_diffusion_samples", "jackhmmer_n_cpu", "nhmmer_n_cpu")
+                },
+                "inference_max_template_date": quote('model.max_template_date="' + str(flags.get("max_template_date") or "2021-09-30") + '"'),
+                "inference_json_path": quote(json_path),
+                "inference_output_dir": quote(output_dir),
             },
         )
 
@@ -103,6 +130,10 @@ def render_job_run_sh(
     needs_preparation = not spec.run_inference or spec.inferred_run_data_pipeline
     sharded = needs_preparation and spec.use_sharded_search and spec.can_use_sharded_search
     commands = []
+    pipeline_args = []
+    search_arguments = ""
+    inference_arguments = ""
+    inference_cli_args = []
     inference_input = json_path
     if needs_preparation:
         cli_args = build_cli_args(
@@ -144,6 +175,7 @@ def render_job_run_sh(
             name, _, value = arg.partition("=")
             if name in pipeline_flags:
                 pipeline_args.extend([pipeline_flags[name], value])
+        search_arguments = " ".join(quote(part) for part in pipeline_args)
         commands.append(
             'run_stage search env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
             '"${AF3_PYTHON_PREFIX}/bin/python" '
@@ -158,10 +190,42 @@ def render_job_run_sh(
             model_dir=model_dir,
             registry=registry,
         )
+        inference_cli_args = cli_args
+        inference_arguments = " ".join(quote(arg) for arg in cli_args)
         commands.append(" ".join(["run_stage inference", quote(af3_exec), *(quote(arg) for arg in cli_args)]))
 
     ctx: Dict[str, Any] = {
         "commands": "\n".join(commands),
+        "search_enabled": "true" if needs_preparation else "false",
+        "inference_enabled": "true" if spec.run_inference else "false",
+        "search_json_path": quote(json_path),
+        "search_output_dir": quote(inference_input),
+        "search_cpus": "--cpus 576" if sharded else "",
+        "search_db_dir": " ".join(
+            "--db-dir " + quote(value) for value in (db_dirs if needs_preparation else [])
+        ),
+        "search_shards_db_dir": " ".join(
+            "--shards-db-dir " + quote(pipeline_args[index + 1])
+            for index, arg in enumerate(pipeline_args) if arg == "--shards-db-dir"
+        ),
+        **{
+            key: " ".join(option + " " + quote(pipeline_args[index + 1])
+                for index, arg in enumerate(pipeline_args) if arg == option)
+            for key, option in (
+                ("search_pdb_database_path", "--pdb-database-path"),
+                ("search_max_template_date", "--max-template-date"),
+                ("search_jackhmmer_n_cpu", "--jackhmmer-cpus"),
+                ("search_nhmmer_n_cpu", "--nhmmer-cpus"),
+            )
+        },
+        "af3_exec": quote(af3_exec),
+        **{
+            "inference_" + name: " ".join(
+                quote(arg) for arg in inference_cli_args
+                if arg.partition("=")[0] in {"--" + name, "--no" + name}
+            )
+            for name in (registry or FlagRegistry.from_config()).defs
+        },
         "dsub_name": dsub.name,
         "dsub_queue": dsub.queue,
         "dsub_nprocs": 576 if sharded else dsub.nprocs,

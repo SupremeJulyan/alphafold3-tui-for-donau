@@ -99,7 +99,7 @@ class FlagRegistry:
             if name not in values:
                 continue
             val = values[name]
-            if val is None:
+            if val is None or val == "" or val == []:
                 continue
             fd = self.defs.get(name)
             ftype = fd.type if fd else _guess_type(val)

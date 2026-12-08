@@ -53,6 +53,36 @@ ulimit -s unlimited || true
 ulimit -l unlimited || true
 
 {
-{{ commands }}
+if {{ search_enabled }}; then
+    run_stage search env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" \
+        "${AF3_PYTHON_PREFIX}/bin/python" "${AF3_TUI_ROOT:?AF3_TUI_ROOT must be set}/templates/run_data_pipline_from_shards.py" \
+        --input {{ search_json_path }} \
+        --output {{ search_output_dir }} \
+        {{ search_cpus }} \
+        {{ search_db_dir }} \
+        {{ search_shards_db_dir }} \
+        {{ search_pdb_database_path }} \
+        {{ search_max_template_date }} \
+        {{ search_jackhmmer_n_cpu }} \
+        {{ search_nhmmer_n_cpu }}
+fi
+if {{ inference_enabled }}; then
+    run_stage inference {{ af3_exec }} \
+        {{ inference_model_dir }} \
+        {{ inference_json_path }} \
+        {{ inference_output_dir }} \
+        {{ inference_cpu_device }} \
+        {{ inference_db_dir }} \
+        {{ inference_shards_db_dir }} \
+        {{ inference_pdb_database_path }} \
+        {{ inference_max_template_date }} \
+        {{ inference_num_diffusion_samples }} \
+        {{ inference_jackhmmer_n_cpu }} \
+        {{ inference_nhmmer_n_cpu }} \
+        {{ inference_jax_compilation_cache_dir }} \
+        {{ inference_buckets }} \
+        {{ inference_save_embeddings }} \
+        {{ inference_use_cpu }}
+fi
 } 2>&1
 

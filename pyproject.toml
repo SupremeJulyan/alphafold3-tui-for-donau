@@ -18,7 +18,7 @@ dependencies = [
 dev = ["pytest>=7.0"]
 
 [project.scripts]
-af3-tui = "af3_tui.app:main"
+af3-tui = "af3_tui.__main__:main"
 af3-tui-cli = "af3_tui.cli:main"
 
 [tool.setuptools.packages.find]
