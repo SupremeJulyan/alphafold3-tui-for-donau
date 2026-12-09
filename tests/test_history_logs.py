@@ -377,3 +377,54 @@ def test_preview_queue_survives_restart_and_config_sync(tmp_path, monkeypatch):
         asyncio.run(check_queue())
     finally:
         config.reload_config()
+
+
+def test_active_logs_refresh_only_selected_job(tmp_path, monkeypatch):
+    import asyncio
+    from textual.app import App
+    from textual.widgets import TextArea
+
+    async def check():
+        screen = HistoryScreen(JobSpec(jobs_root=str(tmp_path)))
+        for name in ("alpha", "beta"):
+            spec = JobSpec(name=name, af3_version="hw")
+            spec.dsub.stdout = "out.log"
+            directory = screen.store.save_draft(spec)
+            screen.store.update_status(directory, "running")
+            (directory / "out.log").write_text(name + " initial")
+        monkeypatch.setattr(screen, "_sync_donau_statuses", lambda: None)
+        reads = []
+        original = screen._tail_file
+
+        def read_log(path, **kwargs):
+            reads.append(path)
+            return original(path, **kwargs)
+
+        monkeypatch.setattr(screen, "_tail_file", read_log)
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            await app.push_screen(screen)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            screen._select_index(0)
+            await app.workers.wait_for_complete()
+            selected = screen._selected_meta()
+            path = screen._stdout_path(selected)
+            assert all(item == path for item in reads)
+            assert "initial" in screen.query_one("#detail", TextArea).text
+            path.write_text("updated log")
+            count = len(reads)
+            screen._status_sync_finished(True, [])
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(reads) == count
+            screen.action_refresh()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "updated log" in screen.query_one("#detail", TextArea).text
+            screen._select_index(1)
+            await app.workers.wait_for_complete()
+            assert reads[-1] == screen._stdout_path(screen._selected_meta())
+            assert "updated log" not in screen.query_one("#detail", TextArea).text
+
+    asyncio.run(check())

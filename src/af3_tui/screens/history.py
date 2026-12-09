@@ -153,7 +153,6 @@ class HistoryScreen(Screen):
         self._selected_id: str | None = None
         self._last_status_error: str | None = None
         self._status_sync_lock = Lock()
-        self._log_cache: dict[tuple[str, int, int], str] = {}
         self._detail_text: str | None = None
         self._detail_request: dict | None = None
         self._detail_key: tuple[str, str, str] | None = None
@@ -216,9 +215,6 @@ class HistoryScreen(Screen):
         if worker.node is not self:
             return
         label = {
-            "history-load": "Reading job list…",
-            "history-status": "Querying Donau status…",
-            "history-detail": "Reading job logs and details…",
             "history-export": "Exporting ZIP…",
         }.get(worker.group)
         if label is None:
@@ -321,10 +317,11 @@ class HistoryScreen(Screen):
         return category
 
     def action_refresh(self) -> None:
-        self._load_history()
+        self._detail_request = None
+        self._load_history(refresh_detail=True)
 
     @work(thread=True, exclusive=True, group="history-load")
-    def _load_history(self) -> None:
+    def _load_history(self, *, refresh_detail: bool = False) -> None:
         worker = get_current_worker()
         try:
             jobs = self._history_jobs()
@@ -337,6 +334,9 @@ class HistoryScreen(Screen):
             if not worker.is_cancelled:
                 self._history_snapshot = jobs
                 self._render_history()
+                selected = self._selected_meta()
+                if refresh_detail and selected is not None:
+                    self._render_detail(selected)
 
         if not worker.is_cancelled:
             self.app.call_from_thread(apply_snapshot)
@@ -399,7 +399,7 @@ class HistoryScreen(Screen):
             meta = self._metas[selected_index]
             self._selected_id = selected_id
             self._set_detail_refresh_enabled(meta)
-            self._render_detail(meta, open_log=self._detail_request is not None)
+            self._render_detail(meta, open_log=False)
             lv.index = selected_index
 
     @staticmethod
@@ -500,6 +500,7 @@ class HistoryScreen(Screen):
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
         self._detail_request = None
+        self._information_cache.clear()
         self._detail_key = None
         self._detail_text = message
         self.query_one("#btn_stop_job", Button).disabled = True
@@ -581,15 +582,16 @@ class HistoryScreen(Screen):
         if key != self._detail_key:
             self._detail_key = key
             self._detail_request = None
+            self._information_cache.clear()
             message = {
-                "in_progress": "Job logs are available after the job finishes.",
+                "in_progress": "Select the job to open its log.",
                 "completed": "Select the job to open its log.",
                 "failed": "Select the job to open its log.",
             }.get(category, "Select a job to view its log.")
             self._detail_text = tr(message)
             self.query_one("#detail", TextArea).load_text(self._detail_text)
             self.query_one("#information", Static).update("")
-        if category == "in_progress" or not open_log:
+        if not open_log:
             if self._detail_request is None:
                 self._render_result(meta, category)
             return
@@ -683,14 +685,7 @@ class HistoryScreen(Screen):
         if path is None:
             return "stdout log path is unavailable."
         try:
-            stat = path.stat()
-            key = (str(path), stat.st_mtime_ns, stat.st_size)
-            tail = self._log_cache.get(key)
-            if tail is None:
-                tail = self._tail_file(path, line_count=500)
-                self._log_cache[key] = tail
-                if len(self._log_cache) > 8:
-                    self._log_cache.pop(next(iter(self._log_cache)))
+            tail = self._tail_file(path, line_count=500)
         except FileNotFoundError as exc:
             if category == "in_progress":
                 return tr("Waiting for stdout log.")
@@ -897,7 +892,7 @@ class HistoryScreen(Screen):
 
     def _status_sync_finished(self, changed: bool, errors: list[str]) -> None:
         if changed:
-            self.action_refresh()
+            self._load_history()
         if errors:
             message = f"Could not refresh {len(errors)} Donau job status(es): {errors[0]}"
             if message != self._last_status_error:
