@@ -24,6 +24,7 @@ from textual.widgets import (
     TextArea,
 )
 
+from af3_tui.backend.chemistry import ensure_ids
 from af3_tui.backend.ccd import ccd_display, ccd_name, ccd_version, ion_display
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.config import load_defaults
@@ -104,7 +105,7 @@ class ComposeScreen(Screen):
     #top_actions { height: auto; align-horizontal: right; }
     #entity_workspace { layout: grid; grid-size: 2 1; grid-columns: 2fr 3fr; grid-rows: auto; height: auto; }
     #entity_order { width: 4fr; }
-    #entity_add { width: 3fr; }
+    #entity_add { width: 4fr; }
     #import_form_row { height: auto; }
     #entity_sidebar { height: 100%; min-height: 8; margin-right: 1; }
     #entity_order { height: auto; }
@@ -205,10 +206,12 @@ class ComposeScreen(Screen):
                             yield TextArea(id="ent_sequence", placeholder=tr("Paste sequence or FASTA"))
                             yield Label("", id="locked_hint")
                             yield Label("", id="sequence_error")
+                            yield Label(tr("Ligand definition"), id="ligand_mode_label")
+                            yield Select([(tr("None"), "none"), (tr("CCD components"), "ccd"), ("SMILES", "smiles")], value="none", allow_blank=False, id="ent_ligand_mode")
                             yield Label(tr("Ligand CCD"), id="ligand_ccd_label")
                             yield Select(
                                 [(ccd_display(c), c) for c in ligands],
-                                id="ent_ccd",
+                                id="ent_ccd", prompt=tr("None"),
                                 allow_blank=True,
                             )
                             yield Label(tr("Or SMILES (ligand)"), id="smiles_label")
@@ -220,7 +223,7 @@ class ComposeScreen(Screen):
                             yield Label(tr("Ion CCD"), id="ion_label")
                             yield Select(
                                 [(ion_display(c), c) for c in ions],
-                                id="ent_ion",
+                                id="ent_ion", prompt=tr("None"),
                                 allow_blank=True,
                             )
             with Horizontal(id="editor_actions", classes="row"):
@@ -230,6 +233,7 @@ class ComposeScreen(Screen):
                     yield Button(tr("Delete"), id="btn_delete")
                     yield Button(tr("Reset form"), id="btn_clear")
                 with Horizontal(id="entity_add"):
+                    yield Button(tr("Chemistry settings"), id="btn_job_chemistry")
                     yield Button(tr("New"), id="btn_add_entity")
                     yield Button(tr("Options"), id="btn_more")
                     yield Button(tr("Load JSON"), id="btn_import")
@@ -258,7 +262,9 @@ class ComposeScreen(Screen):
                 yield Button(tr("Quit"), id="btn_quit")
             yield Static(self._job_workflow_help(), id="job_workflow_help", markup=False)
 
-        with Vertical(id="more_menu"):
+        with VerticalScroll(id="more_menu"):
+            yield Button(tr("Chain identity and description"), id="btn_entity_details")
+            yield Button(tr("Ligand definition"), id="btn_ligand_definition")
             yield Button(tr("Protein modifications"), id="btn_ptms")
             yield Button(tr("Custom MSA"), id="btn_custom_msa")
             yield Button(tr("Template search"), id="btn_template_settings")
@@ -312,6 +318,9 @@ class ComposeScreen(Screen):
             "#btn_history": "Job Lists",
             "#btn_advanced": "Settings",
             "#btn_quit": "Quit",
+            "#btn_entity_details": "Chain identity and description",
+            "#btn_ligand_definition": "Ligand definition",
+            "#btn_job_chemistry": "Chemistry settings",
             "#btn_ptms": "Protein modifications",
             "#btn_custom_msa": "Custom MSA",
             "#btn_template_settings": "Template search",
@@ -366,6 +375,10 @@ class ComposeScreen(Screen):
         self.job.jobs_root = spec.jobs_root
         self.job.dialect = spec.dialect
         self.job.version = spec.version
+        self.job.bonded_atom_pairs = list(spec.bonded_atom_pairs)
+        self.job.user_ccd = spec.user_ccd
+        self.job.user_ccd_path = spec.user_ccd_path
+        ensure_ids(self.job)
         self._adding_new_entity = False
         self._selected = 0 if self.job.entities else None
         self._editor_open = True
@@ -390,6 +403,12 @@ class ComposeScreen(Screen):
 
     def _entity_options_summary(self, ent: EntitySpec) -> str:
         details = []
+        if ent.ids:
+            details.append(",".join(ent.ids))
+        if ent.description:
+            details.append(ent.description)
+        if len(ent.component_codes) > 1:
+            details.append(" + ".join(ent.component_codes))
         if ent.modifications:
             details.append(self._modifications_summary(ent))
         if ent.unpaired_msa is not None or ent.paired_msa is not None:
@@ -415,6 +434,7 @@ class ComposeScreen(Screen):
         self._update_more_options()
 
     def _refresh_list(self) -> None:
+        ensure_ids(self.job)
         lv = self.query_one("#entity_list", ListView)
         lv.clear()
         for i in range(len(self.job.entities)):
@@ -455,11 +475,18 @@ class ComposeScreen(Screen):
         self.query_one("#ent_copies", Input).value = str(ent.copies)
         self.query_one("#ent_sequence", TextArea).text = ent.sequence
         self._update_sequence_placeholder()
+        self.query_one("#ent_ligand_mode", Select).value = "smiles" if ent.smiles else "ccd" if ent.component_codes else "none"
         self.query_one("#ent_smiles", Input).value = ent.smiles
         self.query_one("#ent_ccd_code", Input).value = ent.ccd_code
         ccd_sel = self.query_one("#ent_ccd", Select)
         ion_sel = self.query_one("#ent_ion", Select)
+        ccd_sel.clear()
+        ion_sel.clear()
         if ent.entity_type == EntityType.LIGAND and ent.ccd_code:
+            choices = list(load_defaults().get("ligand_ccd_choices") or ["ATP"])
+            if ent.ccd_code not in choices:
+                choices.append(ent.ccd_code)
+            ccd_sel.set_options([(ccd_display(code), code) for code in choices])
             try:
                 ccd_sel.value = ent.ccd_code
             except Exception:
@@ -508,13 +535,31 @@ class ComposeScreen(Screen):
             raise ValueError("Below 1")
         if sequence is None:
             sequence = self._editor_sequence()
-        smiles = self.query_one("#ent_smiles", Input).value.strip()
+        ligand_mode = self.query_one("#ent_ligand_mode", Select).value
+        smiles = self.query_one("#ent_smiles", Input).value.strip() if ligand_mode == "smiles" else ""
         ccd_val = self.query_one("#ent_ccd", Select).value
         ion_val = self.query_one("#ent_ion", Select).value
         ccd_code = self.query_one("#ent_ccd_code", Input).value.strip()
         ccd = ccd_val if isinstance(ccd_val, str) else ""
         ion = ion_val if isinstance(ion_val, str) else ""
         extra = self._existing_entity_options(entity_type, sequence)
+        if self._selected is not None and not self._adding_new_entity and self._selected < len(self.job.entities):
+            current = self.job.entities[self._selected]
+            ids = list(current.ids[:copies])
+            removed = set(current.ids[copies:])
+            if any(atom[0] in removed for bond in self.job.bonded_atom_pairs for atom in bond):
+                raise ValueError(tr("Remove covalent bonds before reducing copies"))
+            used = {value for entity in self.job.entities for value in entity.ids}
+            from af3_tui.backend.models import chain_ids
+            for value in chain_ids(sum(e.copies for e in self.job.entities) + copies):
+                if len(ids) >= copies:
+                    break
+                if value not in used:
+                    ids.append(value)
+                    used.add(value)
+            extra.update(ids=ids, description=current.description)
+            if current.entity_type == entity_type and current.ccd_code == (ion if entity_type == EntityType.ION else ccd_code if entity_type == EntityType.CCD_CODE else ccd):
+                extra["ccd_codes"] = list(current.ccd_codes)
         if entity_type == EntityType.ION:
             return EntitySpec(
                 entity_type=entity_type, ccd_code=ion, copies=copies, **extra
@@ -524,6 +569,9 @@ class ComposeScreen(Screen):
                 entity_type=entity_type, ccd_code=ccd_code, copies=copies, **extra
             )
         if entity_type == EntityType.LIGAND:
+            if ligand_mode != "ccd":
+                ccd = ""
+                extra.pop("ccd_codes", None)
             return EntitySpec(
                 entity_type=entity_type,
                 ccd_code=ccd,
@@ -540,13 +588,18 @@ class ComposeScreen(Screen):
 
     def _update_editor_fields(self) -> None:
         entity_type = self._editor_entity_type()
+        ligand = entity_type == EntityType.LIGAND
+        smiles_mode = self.query_one("#ent_ligand_mode", Select).value == "smiles"
+        ccd_mode = self.query_one("#ent_ligand_mode", Select).value == "ccd"
         visible = {
+            "ligand_mode_label": ligand,
+            "ent_ligand_mode": ligand,
             "sequence_label": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
             "ent_sequence": entity_type in (EntityType.PROTEIN, EntityType.DNA, EntityType.RNA),
-            "ligand_ccd_label": entity_type == EntityType.LIGAND,
-            "ent_ccd": entity_type == EntityType.LIGAND,
-            "smiles_label": False,
-            "ent_smiles": False,
+            "ligand_ccd_label": ligand and ccd_mode,
+            "ent_ccd": ligand and ccd_mode,
+            "smiles_label": ligand and smiles_mode,
+            "ent_smiles": ligand and smiles_mode,
             "ccd_code_label": entity_type == EntityType.CCD_CODE,
             "ent_ccd_code": entity_type == EntityType.CCD_CODE,
             "ccd_version": entity_type == EntityType.CCD_CODE,
@@ -558,6 +611,8 @@ class ComposeScreen(Screen):
         }
         for widget_id, shown in visible.items():
             self.query_one(f"#{widget_id}").display = shown
+        self.query_one("#ent_ccd", Select).disabled = not (ligand and ccd_mode)
+        self.query_one("#ent_smiles", Input).disabled = not (ligand and smiles_mode)
         self._update_sequence_placeholder()
 
     def _update_sequence_placeholder(self) -> None:
@@ -574,10 +629,10 @@ class ComposeScreen(Screen):
         )
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "ent_type":
+        if event.select.id in ("ent_type", "ent_ligand_mode"):
             self._update_editor_fields()
             self._update_more_options()
-        if event.select.id in ("ent_type", "ent_ccd", "ent_ion"):
+        if event.select.id in ("ent_type", "ent_ccd", "ent_ion", "ent_ligand_mode"):
             self._refresh_validation()
 
     def _update_more_options(self, sequence: Optional[str] = None) -> None:
@@ -591,13 +646,17 @@ class ComposeScreen(Screen):
         else:
             sequence_valid = False
 
+        self.query_one("#btn_ligand_definition", Button).display = entity_type in (EntityType.LIGAND, EntityType.CCD_CODE)
         self.query_one("#btn_more", Button).disabled = False
-        protein_option_ids = ("#btn_ptms", "#btn_custom_msa", "#btn_template_settings")
+        protein_option_ids = ("#btn_ptms", "#btn_template_settings")
         for button_id in protein_option_ids:
             button = self.query_one(button_id, Button)
             button.display = entity_type == EntityType.PROTEIN
             button.disabled = not (entity_type == EntityType.PROTEIN and sequence_valid)
 
+        msa_button = self.query_one("#btn_custom_msa", Button)
+        msa_button.display = entity_type in (EntityType.PROTEIN, EntityType.RNA)
+        msa_button.disabled = not sequence_valid
         nucleotide_type = entity_type in (EntityType.DNA, EntityType.RNA)
         modifications = self.query_one("#btn_modifications", Button)
         modifications.display = nucleotide_type
@@ -616,7 +675,7 @@ class ComposeScreen(Screen):
             self._refresh_validation(sequence)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id in ("ent_copies", "ent_ccd_code"):
+        if event.input.id in ("ent_copies", "ent_ccd_code", "ent_smiles"):
             self._refresh_validation()
 
     def _schedule_draft_save(self) -> None:
@@ -717,7 +776,7 @@ class ComposeScreen(Screen):
         else:
             if self._entity_has_input(entity):
                 ready = not (sequence_message or copies_message) and (
-                    entity_type != EntityType.CCD_CODE or bool(ccd_name(entity.ccd_code))
+                    entity_type != EntityType.CCD_CODE or bool(entity.component_codes)
                 )
             else:
                 ready = bool(self.job.entities) and (
@@ -985,6 +1044,30 @@ class ComposeScreen(Screen):
             self.query_one("#ent_type", Select).value = EntityType.PROTEIN
             self._reset_editor()
             self._schedule_draft_save()
+        elif bid == "btn_job_chemistry":
+            if self.job.entities and not self._commit_job_editor():
+                return
+            self._set_more_menu_visible(False)
+            from af3_tui.screens.field_options import JobChemistryScreen
+            self.app.push_screen(JobChemistryScreen(self.job), self._on_entity_options_closed)
+        elif bid in ("btn_entity_details", "btn_ligand_definition"):
+            if self._selected is not None and not self._adding_new_entity:
+                try:
+                    self.job.entities[self._selected] = self._read_editor()
+                except ValueError as exc:
+                    self.notify(str(exc), severity="warning")
+                    return
+            elif not self._commit_job_editor():
+                return
+            if self._selected is None:
+                return
+            self._set_more_menu_visible(False)
+            from af3_tui.screens.field_options import EntityDetailsScreen
+            entity = self.job.entities[self._selected]
+            if bid == "btn_ligand_definition" and entity.entity_type not in (EntityType.LIGAND, EntityType.CCD_CODE):
+                return
+            section = "ligand" if bid == "btn_ligand_definition" else "identity"
+            self.app.push_screen(EntityDetailsScreen(entity, self.job, section=section), self._on_entity_options_closed)
         elif bid == "btn_clear_options":
             self._clear_current_options()
         elif bid == "btn_move_up":
@@ -1009,7 +1092,7 @@ class ComposeScreen(Screen):
             if not self._commit_job_editor() or self._selected is None:
                 return
             entity = self.job.entities[self._selected]
-            if entity.entity_type != EntityType.PROTEIN:
+            if entity.entity_type != EntityType.PROTEIN and not (bid == "btn_custom_msa" and entity.entity_type == EntityType.RNA):
                 return
             self._set_more_menu_visible(False)
             from af3_tui.screens.entity_options import (
@@ -1066,9 +1149,28 @@ class ComposeScreen(Screen):
             self.app.exit()
 
     def _clear_current_options(self) -> None:
-        if not self._commit_job_editor() or self._selected is None:
+        if self._selected is None or self._adding_new_entity:
+            if self._editor_entity_type() in (EntityType.LIGAND, EntityType.CCD_CODE, EntityType.ION):
+                self.query_one("#ent_ligand_mode", Select).value = "none"
+                self.query_one("#ent_ccd", Select).clear()
+                self.query_one("#ent_ion", Select).clear()
+                self.query_one("#ent_smiles", Input).value = ""
+                self.query_one("#ent_ccd_code", Input).value = ""
+            self._refresh_validation()
+            self._schedule_draft_save()
             return
-        entity = self.job.entities[self._selected]
+        try:
+            entity = self._read_editor()
+            self.job.entities[self._selected] = entity
+        except ValueError:
+            entity = self.job.entities[self._selected]
+        entity.description = None
+        if entity.entity_type in (EntityType.LIGAND, EntityType.CCD_CODE, EntityType.ION):
+            entity.ccd_code = ""
+            entity.ccd_codes = []
+            entity.smiles = ""
+        ids = set(entity.ids)
+        self.job.bonded_atom_pairs = [bond for bond in self.job.bonded_atom_pairs if not any(atom[0] in ids for atom in bond)]
         entity.unpaired_msa = None
         entity.paired_msa = None
         entity.unpaired_msa_path = None
@@ -1095,7 +1197,8 @@ class ComposeScreen(Screen):
         # Height is not laid out yet on the first frame; derive it from the
         # visible options (3 rows each: 1 content + 2 border) plus the border.
         visible_options = [child for child in menu.query(Button) if child.display]
-        height = 2 + 3 * len(visible_options)
+        height = min(2 + 3 * len(visible_options), self.size.height)
+        menu.styles.height = height
         x = min(button.region.x, max(0, self.size.width - width))
         below = button.region.bottom
         above = button.region.y - height
@@ -1128,6 +1231,9 @@ class ComposeScreen(Screen):
 
     def _on_entity_options_closed(self, saved: bool | None) -> None:
         if saved:
+            if self._selected is not None and self._selected < len(self.job.entities):
+                self._load_editor(self._selected)
+                self._update_list_item(self._selected)
             self._save_current_draft_now()
 
     def _reverse_complement_dna(self) -> None:
@@ -1219,6 +1325,8 @@ class ComposeScreen(Screen):
             self.notify("Select an entity first", severity="warning")
             return
         removed_index = self._selected
+        removed_ids = set(self.job.entities[removed_index].ids)
+        self.job.bonded_atom_pairs = [bond for bond in self.job.bonded_atom_pairs if not any(atom[0] in removed_ids for atom in bond)]
         del self.job.entities[removed_index]
         self._adding_new_entity = False
         self._selected = min(removed_index, len(self.job.entities) - 1) if self.job.entities else None
@@ -1284,7 +1392,7 @@ class ComposeScreen(Screen):
             if not entity.ccd_code:
                 self.notify("Enter a CCD code", severity="warning")
                 return False
-            if not ccd_name(entity.ccd_code):
+            if not entity.component_codes:
                 self.notify(tr("CCD code not found in the local dictionary."), severity="error")
                 return False
         elif entity.entity_type == EntityType.ION and not entity.ccd_code:
@@ -1297,6 +1405,7 @@ class ComposeScreen(Screen):
         return True
 
     def _reset_editor(self) -> None:
+        self.query_one("#ent_ligand_mode", Select).value = "none"
         self.query_one("#ent_copies", Input).value = "1"
         self.query_one("#ent_sequence", TextArea).text = ""
         self.query_one("#ent_smiles", Input).value = ""
@@ -1339,6 +1448,7 @@ class ComposeScreen(Screen):
             self._draft_save_timer.stop()
             self._draft_save_timer = None
         self.job.entities.clear()
+        self.job.bonded_atom_pairs.clear()
         self._selected = None
         self._adding_new_entity = False
         self._editor_open = True

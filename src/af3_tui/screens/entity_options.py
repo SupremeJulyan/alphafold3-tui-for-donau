@@ -24,6 +24,7 @@ from textual.widgets import (
     TextArea,
 )
 
+from af3_tui.backend.chemistry import read_input_text
 from af3_tui.backend.models import (
     EntitySpec,
     EntityType,
@@ -83,6 +84,9 @@ ModalScreen { align: center middle; }
 #msa_paired_path, #msa_unpaired_path, #template_path { width: 1fr; }
 #query_indices, #template_indices { width: 1fr; }
 #msa_status, #template_status { height: auto; color: $text-muted; }
+#custom_mod_code { width: 1fr; }
+#custom_mod_apply { width: auto; }
+#template_mmcif_text, #msa_unpaired_text, #msa_paired_text { height: 8; }
 #template_date_row { height: auto; margin-bottom: 1; }
 #template_date { width: 1fr; }
 #template_upload_panel { height: auto; }
@@ -166,10 +170,13 @@ class _ModificationEditorBase(ModalScreen):
                 yield Button("›", id="residue_next")
             with Horizontal(id="modification_controls", classes="dialog_row"):
                 yield Static(tr("Select a residue"), id=self._target_id())
-                yield Select([], prompt=tr("Select"), id=self._choice_select_id())
+                yield Select([], prompt=tr("None"), id=self._choice_select_id())
                 yield Button(tr("Remove modification"), id=self._delete_id())
             with Horizontal(classes="dialog_row", id=self._glycan_row_id()):
-                yield Select(glycan_options, prompt=tr("Root sugar"), id="ptm_glycan_root")
+                yield Select(glycan_options, prompt=tr("None"), id="ptm_glycan_root")
+            with Horizontal(classes="dialog_row"):
+                yield Input(placeholder=tr("Custom modification CCD ID"), id="custom_mod_code")
+                yield Button(tr("Apply to selected residue"), id="custom_mod_apply")
             yield ListView(id=self._applied_id())
             with Horizontal(classes="dialog_actions"):
                 yield Button(tr("Discard"), id="cancel_mods")
@@ -191,6 +198,8 @@ class _ModificationEditorBase(ModalScreen):
         self._position = None
         self._page = 0
         self._choices = []
+        self.query_one("#custom_mod_code", Input).value = ""
+        self.query_one("#ptm_glycan_root", Select).clear()
         self.query_one("#dialog_title", Static).update(tr(self._dialog_title()))
         self.query_one("#dialog_help", Static).update(tr(self._warning()))
         self.query_one(f"#{self._target_id()}", Static).update(tr("Select a residue"))
@@ -199,7 +208,7 @@ class _ModificationEditorBase(ModalScreen):
         self.query_one("#close_mods", Button).label = tr("Close")
         self.query_one("#save_mods", Button).label = tr("Save changes")
         select = self.query_one(f"#{self._choice_select_id()}", Select)
-        select.prompt = tr("Select")
+        select.prompt = tr("None")
         select.set_options([])
         select.disabled = True
         self.query_one(f"#{self._glycan_row_id()}").display = False
@@ -235,7 +244,7 @@ class _ModificationEditorBase(ModalScreen):
             position = offset + 1
             residue = self.entity.sequence[offset].upper()
             button = Button(residue, id=f"residue-{position}", classes="residue")
-            button.disabled = not self._choices_for(residue)
+            button.disabled = False
             button.set_class(position == self._position, "selected")
             if any(
                 self._modification_position(item) == position
@@ -260,13 +269,19 @@ class _ModificationEditorBase(ModalScreen):
             view.append(ListItem(Label(self._label_for(item))))
         has_any = bool(self.modifications)
         view.display = has_any
-        self.query_one("#save_mods", Button).disabled = not has_any
+        self.query_one("#save_mods", Button).disabled = False
 
     # ---- interaction ----------------------------------------------------
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""
         if button_id.startswith("residue-"):
             self._select_position(int(button_id.split("-", 1)[1]))
+        elif button_id == "custom_mod_apply":
+            code = self.query_one("#custom_mod_code", Input).value.strip()
+            if self._position is None or not code or code.startswith("CCD_") or any(char.isspace() for char in code):
+                self.notify(tr("Select a residue and enter a CCD ID without CCD_ prefix"), severity="warning")
+                return
+            await self._apply_choice(code)
         elif button_id == self._delete_id():
             await self._delete_current()
         elif button_id == "residue_prev":
@@ -436,10 +451,12 @@ class CustomMsaEditorScreen(ModalScreen):
         return (
             self.entity.unpaired_msa is not None
             or self.entity.paired_msa is not None
+            or self.entity.unpaired_msa_path
+            or self.entity.paired_msa_path
         )
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="dialog", classes="msa_dialog"):
+        with VerticalScroll(id="dialog", classes="msa_dialog"):
             yield Static(tr("Load MSA files"), id="dialog_title")
             yield RadioSet(
                 RadioButton(
@@ -452,6 +469,8 @@ class CustomMsaEditorScreen(ModalScreen):
                     value=self._upload_mode(),
                     id="msa_upload",
                 ),
+                RadioButton(tr("Disable MSA"), id="msa_off"),
+                RadioButton(tr("A3M text"), id="msa_text"),
                 id="msa_mode",
                 classes="msa_mode",
             )
@@ -464,6 +483,11 @@ class CustomMsaEditorScreen(ModalScreen):
                 yield PathAutocompleteInput(
                     placeholder="/path/to/unpaired.a3m", id="msa_unpaired_path"
                 )
+            with Vertical(id="msa_text_panel"):
+                yield Label(tr("Unpaired A3M text"))
+                yield TextArea(id="msa_unpaired_text")
+                yield Label(tr("Paired A3M text"), id="msa_paired_text_label")
+                yield TextArea(id="msa_paired_text")
             yield Static("", id="msa_status")
             with Horizontal(classes="dialog_actions"):
                 yield Button(tr("Discard"), id="cancel_msa")
@@ -471,8 +495,7 @@ class CustomMsaEditorScreen(ModalScreen):
                 yield Button(tr("Save changes"), id="save_msa")
 
     def on_mount(self) -> None:
-        self._set_paths_visible(not self._internal_msa())
-        self._refresh_save_state()
+        self.load_entity(self.entity)
 
     def load_entity(self, entity: EntitySpec) -> None:
         """Rebind this cached editor to ``entity`` before it is shown again."""
@@ -487,13 +510,20 @@ class CustomMsaEditorScreen(ModalScreen):
         self.query_one("#msa_unpaired_label", Label).update(tr("Unpaired MSA path"))
         self.query_one("#msa_paired_path", Input).value = entity.paired_msa_path or ""
         self.query_one("#msa_unpaired_path", Input).value = entity.unpaired_msa_path or ""
-        upload = self._upload_mode()
-        _press_radio(self.query_one("#msa_mode", RadioSet), 1 if upload else 0)
-        self._set_paths_visible(upload)
+        self.query_one("#msa_unpaired_text", TextArea).load_text(entity.unpaired_msa or "")
+        self.query_one("#msa_paired_text", TextArea).load_text(entity.paired_msa or "")
+        index = 0
+        if entity.has_unpaired_msa or entity.has_paired_msa:
+            index = 1 if entity.unpaired_msa_path or entity.paired_msa_path else 2 if entity.unpaired_msa == "" and entity.paired_msa in (None, "") else 3
+        _press_radio(self.query_one("#msa_mode", RadioSet), index)
+        self._set_paths_visible(index == 1)
+        self.query_one("#msa_text_panel").display = index == 3
+        for selector in ("#msa_paired_label", "#msa_paired_path", "#msa_paired_text_label", "#msa_paired_text"):
+            self.query_one(selector).display = entity.entity_type == EntityType.PROTEIN
         self._refresh_save_state()
 
     def _internal_msa(self) -> bool:
-        return self.query_one("#msa_mode", RadioSet).pressed_index != 1
+        return self.query_one("#msa_mode", RadioSet).pressed_index == 0
 
     def _set_paths_visible(self, visible: bool) -> None:
         self.query_one("#msa_uploads").display = visible
@@ -505,13 +535,14 @@ class CustomMsaEditorScreen(ModalScreen):
         )
 
     def _refresh_save_state(self) -> None:
-        upload = not self._internal_msa()
+        index = self.query_one("#msa_mode", RadioSet).pressed_index
+        upload = index == 1
         paired, unpaired = self._paths()
         if not upload:
             self.query_one("#save_msa", Button).disabled = False
-            self.query_one("#msa_status", Static).update(
-                "Internal MSA will be computed by the data pipeline."
-            )
+            self.query_one("#msa_status", Static).update(tr(
+                "Build MSA during the data pipeline" if index == 0 else "Disable MSA" if index == 2 else "A3M text"
+            ))
             return
         if not paired and not unpaired:
             self.query_one("#save_msa", Button).disabled = True
@@ -535,6 +566,7 @@ class CustomMsaEditorScreen(ModalScreen):
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
         if event.radio_set.id == "msa_mode":
             self._set_paths_visible(event.index == 1)
+            self.query_one("#msa_text_panel").display = event.index == 3
             self._refresh_save_state()
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -554,6 +586,13 @@ class CustomMsaEditorScreen(ModalScreen):
         self._save()
 
     def _save(self) -> None:
+        index = self.query_one("#msa_mode", RadioSet).pressed_index
+        if index in (2, 3):
+            self.entity.unpaired_msa = self.query_one("#msa_unpaired_text", TextArea).text if index == 3 else ""
+            self.entity.paired_msa = (self.query_one("#msa_paired_text", TextArea).text if index == 3 else "") if self.entity.entity_type == EntityType.PROTEIN else None
+            self.entity.unpaired_msa_path = self.entity.paired_msa_path = None
+            self.dismiss(True)
+            return
         upload = not self._internal_msa()
         if not upload:
             self.entity.unpaired_msa = None
@@ -568,22 +607,22 @@ class CustomMsaEditorScreen(ModalScreen):
             return
         try:
             unpaired_text = (
-                Path(unpaired).expanduser().read_text(encoding="utf-8")
+                read_input_text(unpaired)
                 if unpaired
                 else ""
             )
             paired_text = (
-                Path(paired).expanduser().read_text(encoding="utf-8")
+                read_input_text(paired)
                 if paired
                 else ""
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.notify(f"Unable to read MSA file: {exc}", severity="error")
             return
         self.entity.unpaired_msa = unpaired_text
-        self.entity.paired_msa = paired_text
+        self.entity.paired_msa = paired_text if self.entity.entity_type == EntityType.PROTEIN else None
         self.entity.unpaired_msa_path = unpaired or None
-        self.entity.paired_msa_path = paired or None
+        self.entity.paired_msa_path = (paired or None) if self.entity.entity_type == EntityType.PROTEIN else None
         self.dismiss(True)
 
 
@@ -631,9 +670,12 @@ class TemplateSettingsScreen(ModalScreen):
                 with Horizontal(classes="dialog_row"):
                     yield Button(tr("Load mapping"), id="load_template_mapping")
                 yield Label(tr("Add one template by residue indices"), id="add_template_help")
+                yield Select([(tr("None"), "none"), (tr("CIF file"), "file"), (tr("CIF text"), "text")], value="none", allow_blank=False, id="template_source")
                 yield PathAutocompleteInput(
                     placeholder="/path/to/template.cif", id="template_path"
                 )
+                yield Label(tr("Or inline template mmCIF"), id="template_text_label")
+                yield TextArea(id="template_mmcif_text")
                 with Horizontal(classes="dialog_row"):
                     yield Input(placeholder="Query indices: 0,1,2", id="query_indices")
                     yield Input(
@@ -651,6 +693,7 @@ class TemplateSettingsScreen(ModalScreen):
 
     def on_mount(self) -> None:
         self._apply_mode(1)
+        self._apply_template_source()
         self._refresh_list()
         self.query_one("#remove_template", Button).disabled = True
 
@@ -680,9 +723,13 @@ class TemplateSettingsScreen(ModalScreen):
         self.query_one("#mapping_json_label", Label).update(tr("Mapping JSON"))
         self.query_one("#mmcif_directory_label", Label).update(tr("mmCIF directory"))
         self.query_one("#add_template_help", Label).update(tr("Add one template by residue indices"))
+        self.query_one("#template_date", Input).value = ""
         self.query_one("#template_mapping_path", Input).value = ""
         self.query_one("#template_mmcif_dir", Input).value = ""
+        self.query_one("#template_source", Select).value = "none"
+        self._apply_template_source()
         self.query_one("#template_path", Input).value = ""
+        self.query_one("#template_mmcif_text", TextArea).load_text("")
         self.query_one("#query_indices", Input).value = ""
         self.query_one("#template_indices", Input).value = ""
         index = 1
@@ -715,6 +762,21 @@ class TemplateSettingsScreen(ModalScreen):
     def _to_iso_date(value: str) -> str:
         parsed = datetime.strptime(value.strip(), "%d/%m/%Y")
         return parsed.strftime("%Y-%m-%d")
+
+    def _apply_template_source(self) -> None:
+        mode = self.query_one("#template_source", Select).value
+        text_mode = mode == "text"
+        path = self.query_one("#template_path", Input)
+        path.display = mode == "file"
+        path.disabled = mode != "file"
+        self.query_one("#template_text_label").display = text_mode
+        text = self.query_one("#template_mmcif_text", TextArea)
+        text.display = text_mode
+        text.disabled = not text_mode
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "template_source":
+            self._apply_template_source()
 
     def _apply_mode(self, index: int) -> None:
         self.query_one("#template_date_row").display = index == 0
@@ -828,17 +890,16 @@ class TemplateSettingsScreen(ModalScreen):
         )
 
     def _add_template(self) -> None:
-        path_input = self.query_one("#template_path", Input).value.strip()
-        if not path_input:
-            self.notify("Enter a template mmCIF path", severity="warning")
+        source = self.query_one("#template_source", Select).value
+        path_input = self.query_one("#template_path", Input).value.strip() if source == "file" else ""
+        inline = self.query_one("#template_mmcif_text", TextArea).text if source == "text" else ""
+        if bool(path_input) == bool(inline.strip()):
+            self.notify(tr("Choose a template file or mmCIF text"), severity="warning")
             return
         try:
-            path = Path(path_input).expanduser().resolve(strict=True)
-        except OSError as exc:
-            self.notify(f"Template file is unavailable: {exc}", severity="error")
-            return
-        if not path.is_file():
-            self.notify("Template path must point to a file", severity="warning")
+            mmcif = read_input_text(path_input) if path_input else inline
+        except (OSError, ValueError) as exc:
+            self.notify(str(exc), severity="error")
             return
         try:
             query_indices = self._parse_indices(
@@ -861,13 +922,13 @@ class TemplateSettingsScreen(ModalScreen):
                 "Query indices must be within the protein sequence", severity="warning"
             )
             return
-        self.templates.append(
-            TemplateSpec(
-                mmcif_path=str(path),
-                query_indices=query_indices,
-                template_indices=template_indices,
-            )
-        )
+        try:
+            template = TemplateSpec(mmcif=mmcif, query_indices=query_indices, template_indices=template_indices)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.templates.append(template)
+        self.query_one("#template_mmcif_text", TextArea).load_text("")
         self._selected = None
         self._refresh_list()
         self.query_one("#template_path", Input).value = ""
@@ -919,6 +980,9 @@ class TemplateSettingsScreen(ModalScreen):
                     "Load a mapping JSON or add at least one mmCIF template",
                     severity="warning",
                 )
+                return
+            if len(self.templates) > 20:
+                self.notify(tr("At most 20 templates are supported"), severity="error")
                 return
             self.entity.templates = list(self.templates)
         self.dismiss(True)

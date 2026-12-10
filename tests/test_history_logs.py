@@ -136,7 +136,7 @@ def test_preview_reenables_search_after_editing_a_prepared_sequence(tmp_path):
             assert changed.unpaired_msa is None
             assert changed.paired_msa is None
             assert changed.templates is None
-            assert unchanged == prepared
+            assert unchanged.model_dump(exclude={"ids"}) == prepared.model_dump(exclude={"ids"})
             assert compose.job.entities[0] == prepared
 
             await app.pop_screen()

@@ -7,7 +7,7 @@ import string
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
 
 class EntityType(str, Enum):
@@ -104,6 +104,8 @@ class TemplateSpec(BaseModel):
             raise ValueError("Specify exactly one of mmcif or mmcif_path")
         if not self.query_indices or len(self.query_indices) != len(self.template_indices):
             raise ValueError("Query and template index lists must have equal non-zero lengths")
+        if len(set(self.query_indices)) != len(self.query_indices):
+            raise ValueError("Template query indices must be unique")
         return self
 
 
@@ -113,6 +115,9 @@ class EntitySpec(BaseModel):
     entity_type: EntityType
     sequence: str = ""
     copies: int = Field(default=1, ge=1)
+    ids: List[str] = Field(default_factory=list)
+    description: Optional[str] = None
+    ccd_codes: List[str] = Field(default_factory=list)
     # Ligand: CCD code (without CCD_ prefix) or SMILES
     ccd_code: str = ""
     smiles: str = ""
@@ -125,6 +130,25 @@ class EntitySpec(BaseModel):
     # None uses automatic template search; [] explicitly disables templates.
     templates: Optional[List[TemplateSpec]] = None
     prepared_search_query: Optional[tuple[EntityType, str]] = None
+
+    @field_validator("ids")
+    @classmethod
+    def _validate_ids(cls, values):
+        if any(not re.fullmatch(r"[A-Z]+", item) for item in values) or len(set(values)) != len(values):
+            raise ValueError("Chain IDs must be unique uppercase letters")
+        return values
+
+    @field_validator("ccd_codes")
+    @classmethod
+    def _normalize_codes(cls, values):
+        codes = [value.strip().removeprefix("CCD_") for value in values]
+        if any(not value or re.search(r"\s", value) for value in codes):
+            raise ValueError("CCD component IDs must be non-empty without spaces")
+        return codes
+
+    @property
+    def component_codes(self) -> List[str]:
+        return list(self.ccd_codes) if self.ccd_codes else ([self.ccd_code] if self.ccd_code else [])
 
     @property
     def has_unpaired_msa(self) -> bool:
@@ -216,6 +240,9 @@ class JobSpec(BaseModel):
     name: str = "af3_job"
     entities: List[EntitySpec] = Field(default_factory=list)
     model_seeds: List[int] = Field(default_factory=list)
+    bonded_atom_pairs: List[tuple[tuple[str, StrictInt, str], tuple[str, StrictInt, str]]] = Field(default_factory=list)
+    user_ccd: Optional[str] = None
+    user_ccd_path: Optional[str] = None
     jobs_root: Optional[str] = None
     output_dir: Optional[str] = None
     run_inference: bool = True
@@ -305,19 +332,14 @@ def chain_ids(n: int) -> List[str]:
     """Reverse-spreadsheet style IDs: A..Z, AA, BA, ..."""
     if n <= 0:
         return []
-    letters = string.ascii_uppercase
-    out: List[str] = []
-    i = 0
-    while len(out) < n:
-        if i < 26:
-            out.append(letters[i])
-        else:
-            # AA, BA, CA, ... then AB, BB, ...
-            idx = i - 26
-            first = letters[idx % 26]
-            second = letters[idx // 26]
-            out.append(first + second)
-        i += 1
+    out = []
+    for number in range(n):
+        value = number + 1
+        text = ""
+        while value:
+            value, remainder = divmod(value - 1, 26)
+            text += string.ascii_uppercase[remainder]
+        out.append(text)
     return out
 
 

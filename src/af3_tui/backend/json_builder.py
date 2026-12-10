@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from af3_tui.backend.chemistry import ensure_ids, validate_chemistry, read_input_text
 from af3_tui.backend.models import (
     EntitySpec,
     EntityType,
@@ -42,15 +43,15 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
     """Serialize JobSpec to alphafold3 input dict (no MSA unless provided)."""
     if not spec.entities:
         raise ValueError("Job has no entities")
+    user_ccd = validate_chemistry(spec)
     model_seeds = list(spec.model_seeds)
     if not model_seeds:
         model_seeds = [random.randint(1, 2**31 - 1)]
 
     sequences: List[Dict[str, Any]] = []
-    id_iter = iter(chain_ids(sum(e.copies for e in spec.entities) + 8))
 
     for ent in spec.entities:
-        ids = [next(id_iter) for _ in range(ent.copies)]
+        ids = ent.ids
         chain_id: Union[str, List[str]] = ids[0] if len(ids) == 1 else ids
 
         if ent.entity_type == EntityType.PROTEIN:
@@ -105,8 +106,8 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
             body = {"id": chain_id}
             if ent.smiles:
                 body["smiles"] = ent.smiles
-            elif ent.ccd_code:
-                body["ccdCodes"] = [ent.ccd_code]
+            elif ent.component_codes:
+                body["ccdCodes"] = ent.component_codes
             else:
                 raise ValueError("Ligand needs CCD code or SMILES")
             sequences.append({"ligand": body})
@@ -120,7 +121,12 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
         else:
             raise ValueError(f"Unknown entity type: {ent.entity_type}")
 
-    version = spec.version
+    for item, entity in zip(sequences, spec.entities):
+        if entity.description and spec.uses_bh_launcher:
+            next(iter(item.values()))["description"] = entity.description
+    version = min(spec.version, 2) if not spec.uses_bh_launcher else spec.version
+    if any(e.description for e in spec.entities) and spec.uses_bh_launcher:
+        version = max(version, 4)
     if any(
         template.mmcif_path
         for entity in spec.entities
@@ -134,13 +140,18 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
         for key in ("unpairedMsaPath", "pairedMsaPath")
     ):
         version = max(version, 2)
-    return {
+    result = {
         "name": spec.name,
         "modelSeeds": model_seeds,
         "sequences": sequences,
         "dialect": spec.dialect,
         "version": version,
     }
+    if spec.bonded_atom_pairs:
+        result["bondedAtomPairs"] = [[list(atom) for atom in bond] for bond in spec.bonded_atom_pairs]
+    if user_ccd:
+        result["userCCD"] = user_ccd
+    return result
 
 
 def write_af3_json(spec: JobSpec, path: Path) -> Path:
@@ -280,6 +291,13 @@ def import_server_job(data: Union[Dict[str, Any], List[Any]]) -> JobSpec:
 
 
 def _resolve_import_paths(job: JobSpec, source_path: Path) -> JobSpec:
+    if job.user_ccd_path:
+        if job.user_ccd is not None:
+            raise ValueError("Choose userCCD or userCCDPath, not both")
+        path = Path(job.user_ccd_path).expanduser()
+        job.user_ccd = read_input_text(path if path.is_absolute() else source_path.parent / path)
+        job.user_ccd_path = None
+    ensure_ids(job)
     _resolve_import_template_paths(job, source_path)
     for entity in job.entities:
         for attr in ("unpaired_msa_path", "paired_msa_path"):
@@ -413,7 +431,7 @@ def _resolve_import_template_paths(job: JobSpec, source_path: Path) -> None:
                     f"{template.mmcif_path}"
                 )
             entity.templates[index] = template.model_copy(
-                update={"mmcif": resolved.read_text(encoding="utf-8"), "mmcif_path": None}
+                update={"mmcif": read_input_text(resolved), "mmcif_path": None}
             )
 
 
@@ -461,8 +479,44 @@ def load_jobs_json(
 
 
 def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
+    if data.get("dialect", "alphafold3") != "alphafold3":
+        raise ValueError("Unsupported AF3 dialect")
+    if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
+        raise ValueError("Unsupported AF3 input version")
+    allowed = {"name", "modelSeeds", "sequences", "dialect", "version", "bondedAtomPairs", "userCCD", "userCCDPath"}
+    if set(data) - allowed:
+        raise ValueError("Unsupported AF3 fields: " + ", ".join(sorted(set(data) - allowed)))
+    entity_keys = {
+        "protein": {"id", "sequence", "description", "modifications", "unpairedMsa", "unpairedMsaPath", "pairedMsa", "pairedMsaPath", "templates"},
+        "rna": {"id", "sequence", "description", "modifications", "unpairedMsa", "unpairedMsaPath"},
+        "dna": {"id", "sequence", "description", "modifications"},
+        "ligand": {"id", "description", "ccdCodes", "smiles"},
+    }
     entities: List[EntitySpec] = []
     for item in data.get("sequences") or []:
+        if len(item) != 1:
+            raise ValueError("Each sequence must contain exactly one entity type")
+        kind, body = next(iter(item.items()))
+        if kind not in entity_keys or set(body) - entity_keys[kind]:
+            raise ValueError("Unsupported entity fields: " + str(list(body)))
+        if kind == "ligand" and "ccdCodes" in body:
+            codes = body["ccdCodes"]
+            if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or not code for code in codes):
+                raise ValueError("ccdCodes must be a non-empty list of component IDs")
+        if kind == "ligand" and body.get("ccdCodes") is not None and body.get("smiles") is not None:
+            raise ValueError("Choose CCD components or SMILES, not both")
+        for content, path in (("unpairedMsa", "unpairedMsaPath"), ("pairedMsa", "pairedMsaPath")):
+            if body.get(content) is not None and body.get(path):
+                raise ValueError("Choose " + content + " or " + path + ", not both")
+        for modification in body.get("modifications") or []:
+            allowed_mod = {"ptmType", "ptmPosition"} if kind == "protein" else {"modificationType", "basePosition"}
+            if set(modification) - allowed_mod:
+                raise ValueError("Unsupported modification fields")
+        for template in body.get("templates") or []:
+            if template.get("mmcif") is not None and template.get("mmcifPath"):
+                raise ValueError("Choose mmcif or mmcifPath, not both")
+            if set(template) - {"mmcif", "mmcifPath", "queryIndices", "templateIndices"}:
+                raise ValueError("Unsupported template fields")
         if "protein" in item:
             p = item["protein"]
             ids = p.get("id")
@@ -569,6 +623,15 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
         else:
             raise ValueError(f"Unsupported AF3 sequence entry: {item.keys()}")
 
+    for item, entity in zip(data.get("sequences") or [], entities):
+        body = next(iter(item.values()))
+        ids = body.get("id")
+        entity.ids = ids if isinstance(ids, list) else ([ids] if ids else [])
+        entity.description = body.get("description")
+        if "ligand" in item:
+            entity.ccd_codes = list(body.get("ccdCodes") or [])
+            if len(entity.ccd_codes) > 1:
+                entity.entity_type = EntityType.LIGAND
     seeds = [int(s) for s in (data.get("modelSeeds") or [1])]
     return JobSpec(
         name=str(data.get("name") or "imported"),
@@ -576,6 +639,10 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
         model_seeds=seeds,
         dialect=str(data.get("dialect") or "alphafold3"),
         version=int(data.get("version") or 1),
+        af3_version="bh" if any(e.description for e in entities) or data.get("userCCDPath") else "hw",
+        bonded_atom_pairs=data.get("bondedAtomPairs") or [],
+        user_ccd=data.get("userCCD"),
+        user_ccd_path=data.get("userCCDPath"),
     )
 
 
