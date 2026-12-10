@@ -1,4 +1,5 @@
 from pathlib import Path
+import shlex
 
 import pytest
 from pydantic import ValidationError
@@ -95,7 +96,16 @@ def test_bh_template_quotes_submission_paths():
     rendered = script.render_job_run_sh(
         JobSpec(af3_version="bh"), json_path="./input/test job.json"
     )
-    assert """exec bash "$AF3_RELEASE/submit.sh" 16r './input/test job.json' ./output""" in rendered
+    command = shlex.split(next(
+        line for line in rendered.replace("\\\n", " ").splitlines()
+        if line.startswith('exec bash ')
+    ))
+    assert command[:2] == ["exec", "bash"]
+    assert command[2] == "$AF3_RELEASE/submit.sh"
+    assert command[command.index("-c") + 1].endswith("/configs/920f-lx-16r.toml")
+    assert "--input-json=./input/test job.json" in command
+    assert "--output=./output" in command
+    assert "{{" not in rendered
 
 
 @pytest.mark.parametrize("version", ["hw", "bh"])
@@ -113,11 +123,15 @@ def test_preparation_only_uses_shared_pipeline(version, sharded):
     rendered = script.render_job_run_sh(spec)
     shared_script = script.templates_dir() / "run_data_pipline_from_shards.py"
     assert shared_script.is_file()
-    assert str(shared_script) in rendered
+    command = shlex.split(next(
+        line for line in rendered.replace("\\\n", " ").splitlines()
+        if shared_script.name in line
+    ))
+    assert "${AF3_TUI_ROOT:?AF3_TUI_ROOT must be set}/templates/" + shared_script.name in command
+    assert command[command.index("--output") + 1] == "output/job_data.json"
     assert "--run_data_pipeline" not in rendered
-    assert "run_alphafold" not in rendered
+    assert "if false; then\n    run_stage inference" in rendered
     assert ("--shards-db-dir " in rendered) is sharded
-    assert "--output output/job_data.json" in rendered
 
 
 
@@ -256,6 +270,10 @@ def test_migration_keeps_only_user_overrides(tmp_path, monkeypatch, customized):
 
     source = tmp_path / "project" / "config"
     copytree(config.config_dir(), source)
+    # Make zh a real user override independently of the site's bundled language.
+    app_defaults = config.load_yaml(source / "app.yaml")
+    app_defaults["language"] = "en"
+    (source / "app.yaml").write_text(yaml.safe_dump(app_defaults))
     monkeypatch.setattr(config, "config_dir", lambda: source)
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     user = config.user_settings_path()

@@ -1,4 +1,5 @@
 import re
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -6,30 +7,43 @@ import pytest
 
 from af3_tui.backend import script
 from af3_tui.backend.timing import TIMING_LINE, format_timing
-from af3_tui.paths import templates_dir
+from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.screens.history import HistoryScreen
 
 
 @pytest.mark.parametrize(
-    ("commands", "exit_code", "search_ran", "inference_ran"),
-    [
-        ("run_stage search true\nrun_stage inference true", 0, True, True),
-        ("run_stage search bash -c \"exit 7\"\nrun_stage inference true", 7, True, False),
-        ("run_stage search true\nrun_stage inference bash -c \"exit 8\"", 8, True, True),
-        ("run_stage inference true", 0, False, True),
-        ("run_stage search true", 0, True, False),
-    ],
+    ("search_exit", "inference_exit"),
+    [(0, 0), (7, 0), (0, 8), (None, 0), (0, None)],
 )
-def test_hw_job_prints_one_timing_summary(tmp_path, commands, exit_code, search_ran, inference_ran):
-    template = (templates_dir() / "hw_version" / "job_run.sh.j2").read_text()
-    rendered = script._render_simple(template, {
-        "commands": commands, "output_dir": "out", "module_use": "site", "module_load": "af3",
-    })
-    # Replace the cluster module command without running any real scheduler or inference code.
+def test_hw_job_prints_one_timing_summary(tmp_path, monkeypatch, search_exit, inference_exit):
+    search_ran = search_exit is not None
+    inference_ran = inference_exit is not None and search_exit in (None, 0)
+    exit_code = search_exit or inference_exit or 0
+    prefix = tmp_path / "fake python"
+    (prefix / "bin").mkdir(parents=True)
+    search = prefix / "bin" / "python"
+    search.write_text(f"#!/bin/bash\nprintf 'search stub\\n'\nexit {search_exit or 0}\n")
+    search.chmod(0o755)
+    inference = tmp_path / "fake inference"
+    inference.write_text(f"#!/bin/bash\nprintf 'inference stub\\n'\nexit {inference_exit or 0}\n")
+    inference.chmod(0o755)
+    defaults = script.load_defaults()
+    monkeypatch.setattr(script, "load_defaults", lambda: {**defaults, "af3_exec": str(inference)})
+    entity = EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")
+    if not search_ran:
+        entity.unpaired_msa = entity.paired_msa = ""
+        entity.templates = []
+    spec = JobSpec(entities=[entity], run_inference=inference_exit is not None)
+    rendered = script.render_job_run_sh(spec)
+    assert "{{" not in rendered
+    # Run the real rendered shell control flow, replacing only external cluster programs.
     proc = subprocess.run(
         ["bash", "-c", "module() { :; }\n" + rendered],
         cwd=tmp_path, capture_output=True, text=True, timeout=5,
+        env={**os.environ, "AF3_PYTHON_PREFIX": str(prefix), "AF3_TUI_ROOT": str(tmp_path)},
     )
+    assert ("search stub" in proc.stdout) is search_ran
+    assert ("inference stub" in proc.stdout) is inference_ran
     assert proc.returncode == exit_code, proc.stderr
     lines = [line for line in proc.stdout.splitlines() if line.startswith("AF3 timing:")]
     assert len(lines) == 1, proc.stdout

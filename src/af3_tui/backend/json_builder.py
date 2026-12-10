@@ -320,6 +320,7 @@ def _resolve_import_paths(job: JobSpec, source_path: Path) -> JobSpec:
 
 def import_any_json(path: Path) -> JobSpec:
     """Load AF3 or Server JSON file into JobSpec."""
+    path = Path(path).expanduser().resolve()
     with path.open("r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -449,6 +450,7 @@ def load_jobs_json(
     path: Path, *, expected_dialect: Optional[str] = None
 ) -> List[BulkJob]:
     """Parse jobs and optionally enforce the selected JSON dialect."""
+    path = Path(path).expanduser().resolve()
     with path.open("r", encoding="utf-8") as f:
         data = json.load(f)
     if isinstance(data, dict):

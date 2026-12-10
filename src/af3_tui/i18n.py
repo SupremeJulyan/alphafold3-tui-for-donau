@@ -5,6 +5,11 @@ from __future__ import annotations
 from af3_tui.backend.config import load_defaults
 
 _ZH = {
+    "{count} residues": "{count} 个残基",
+    "Disabled (empty value)": "已关闭（空值）",
+    "Disabled (empty list)": "已关闭（空列表）",
+    "Inline text: {count} characters": "内嵌文本：{count} 字符",
+    "Empty value": "空值",
     "Separate multiple seeds with commas.": "多个 Seed 用 , 隔开。",
     "Seed count": "Seed 数量",
     "Seed count must be a positive integer.": "Seed 数量必须为正整数。",

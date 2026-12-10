@@ -32,7 +32,7 @@ def test_rna_only_job_enables_sharding(monkeypatch):
     )
     assert job.can_use_sharded_search
     script = render_job_run_sh(job)
-    command = shlex.split(next(line for line in script.splitlines() if TEMPLATE.name in line))
+    command = shlex.split(next(line for line in script.replace("\\\n", " ").splitlines() if TEMPLATE.name in line))
     assert Path(command[command.index("--db-dir") + 1]).name == "public_databases"
     assert Path(command[command.index("--shards-db-dir") + 1]).name == "public_databases_shards_64"
     assert "--shard-count" not in command

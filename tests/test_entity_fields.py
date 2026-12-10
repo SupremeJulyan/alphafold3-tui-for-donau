@@ -788,3 +788,85 @@ def test_description_editing_does_not_change_execution_script(tmp_path):
             assert spec.af3_version == 'hw'
             assert build_af3_dict(spec)['version'] == 4
     asyncio.run(check())
+
+
+
+def test_preview_summarizes_all_configured_json_fields(tmp_path):
+    from af3_tui.screens.preview import PreviewScreen
+    spec = job(tmp_path, af3_version='bh', user_ccd=CCD,
+               bonded_atom_pairs=[(('AA', 2, 'SG'), ('L', 1, 'C1'))])
+    protein = spec.entities[0]
+    protein.description = '[red]annotation[/red]'
+    from af3_tui.backend.models import ProteinModification
+    protein.modifications = [ProteinModification(
+        ptm_type='SEP', ptm_position=2)]
+    protein.unpaired_msa = '>query\nACDE\n'
+    protein.paired_msa = ''
+    protein.templates = [TemplateSpec(mmcif='data_inline', query_indices=[0, 2], template_indices=[5, 7])]
+    spec.entities.extend([
+        EntitySpec(entity_type=EntityType.RNA, sequence='ACGU', ids=['R'],
+                   unpaired_msa_path=str(tmp_path / 'rna msa.a3m')),
+        EntitySpec(entity_type=EntityType.DNA, sequence='ACGT', ids=['D'],
+                   modifications=[{'modification_type': '5MC', 'base_position': 1}]),
+        EntitySpec(entity_type=EntityType.LIGAND, smiles='CCO', ids=['S']),
+    ])
+    preview = PreviewScreen(spec)
+    summary = preview._input_options_summary()
+    for expected in ('dialect: alphafold3', 'JSON version: 4', 'id: AA', '[red]annotation[/red]',
+                     'sequence:', 'modifications: 1', '2:SEP', '1:5MC', 'unpairedMsa:',
+                     'pairedMsa:', 'templates: 1', 'queryIndices→templateIndices (2): 0→5, 2→7',
+                     'unpairedMsaPath: ' + str(tmp_path / 'rna msa.a3m'),
+                     'ccdCodes (2): CUSTOM, ATP', 'smiles: CCO', 'bondedAtomPairs: 1',
+                     'AA:2:SG ↔ L:1:C1', 'userCCD:'):
+        assert expected in summary
+    assert CCD not in summary and '>query' not in summary and 'data_inline' not in summary
+    assert preview._summary_rows()[1][2] == 'CUSTOM, ATP'
+    assert len(preview._brief('A' * 10000)) == 100
+
+
+def test_preview_summarizes_empty_and_file_options(tmp_path):
+    from af3_tui.screens.preview import PreviewScreen
+    spec = job(tmp_path)
+    spec.entities[0].unpaired_msa = ''
+    spec.entities[0].paired_msa_path = str(tmp_path / 'paired.a3m')
+    spec.entities[0].templates = []
+    spec.entities[0].description = ''
+    ccd_file = tmp_path / 'custom.cif'
+    ccd_file.write_text(CCD)
+    spec.user_ccd_path = str(ccd_file)
+    preview = PreviewScreen(spec)
+    summary = preview._input_options_summary()
+    assert 'userCCDPath: ' + str(ccd_file) in summary
+    assert 'pairedMsaPath: ' + str(tmp_path / 'paired.a3m') in summary
+    assert 'unpairedMsa:' in summary and 'templates:' in summary and 'description:' in summary
+    assert CCD not in summary
+    spec.entities[0].templates = [TemplateSpec(mmcif_path='/shared/template.cif',
+                                              query_indices=[0], template_indices=[2])]
+    assert '/shared/template.cif' in preview._input_options_summary()
+    spec.entities[0].templates = None
+    spec.entities[0].unpaired_msa = None
+    summary = preview._input_options_summary()
+    assert 'templates:' not in summary and 'unpairedMsa:' not in summary
+
+
+@pytest.mark.parametrize('size', [(80, 24), (120, 45)])
+def test_preview_options_overview_renders_and_scrolls(tmp_path, size):
+    from af3_tui.screens.preview import PreviewScreen
+    from textual.widgets import Static
+    async def check():
+        spec = job(tmp_path, af3_version='bh', user_ccd=CCD)
+        spec.entities[0].description = '[red]literal description[/red]'
+        spec.entities[0].templates = []
+        app = App()
+        async with app.run_test(size=size) as pilot:
+            screen = PreviewScreen(spec)
+            await app.push_screen(screen)
+            await pilot.pause()
+            overview = screen.query_one('#input_options_summary', Static)
+            assert overview.size.height > 0
+            assert 'description: [red]literal description[/red]' in str(overview.render())
+            overview.scroll_visible(animate=False, immediate=True)
+            await pilot.pause()
+            await click(pilot, screen, '#btn_back')
+            assert app.screen is not screen
+    asyncio.run(check())

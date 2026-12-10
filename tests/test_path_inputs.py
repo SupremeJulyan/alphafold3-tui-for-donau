@@ -95,3 +95,40 @@ def test_advanced_paths_and_dynamically_added_database_path_complete(tmp_path):
             await pilot.press('tab')
             assert path.value == str(target) + '/'
     asyncio.run(check())
+
+
+@pytest.mark.parametrize('prefix', ['~', '$AF3_PATH_TEST', '${AF3_PATH_TEST}'])
+@pytest.mark.parametrize('action', ['tab', 'right', 'blur', 'enter'])
+def test_shared_path_widget_expands_special_directories(tmp_path, monkeypatch, prefix, action):
+    from textual.widgets import Button
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('AF3_PATH_TEST', str(tmp_path))
+    target = tmp_path / 'custom file.cif'
+    target.write_text('data_x')
+    async def check():
+        app = App()
+        async with app.run_test() as pilot:
+            path = PathAutocompleteInput(id='path')
+            await app.mount(path, Button('Save', id='save'))
+            path.focus()
+            path.value = prefix + ('/custom' if action in ('tab', 'right') else '/custom file.cif')
+            path.cursor_position = len(path.value)
+            await pilot.pause()
+            if action == 'blur':
+                app.query_one('#save', Button).focus()
+                await pilot.pause()
+            else:
+                await pilot.press(action)
+            assert path.value == str(target)
+    asyncio.run(check())
+
+
+def test_path_expansion_is_literal_and_keeps_partial_tokens(tmp_path, monkeypatch):
+    from af3_tui.path_input import normalize_path, _path_suggestion
+    monkeypatch.setenv('HOME', str(tmp_path))
+    assert normalize_path('~/a b') == str(tmp_path / 'a b')
+    assert normalize_path('./a') == './a'
+    assert normalize_path('../a') == '../a'
+    assert normalize_path('$AF3_UNDEFINED_TOKEN/a') == '$AF3_UNDEFINED_TOKEN/a'
+    assert normalize_path('$(touch should-not-run)') == '$(touch should-not-run)'
+    assert _path_suggestion('~missing_af3_user_90210/') == ''

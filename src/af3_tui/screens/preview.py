@@ -15,10 +15,11 @@ from textual.screen import Screen
 from textual.widgets import Button, DataTable, Header, Input, Label, Select, Static, Switch
 from textual.worker import get_current_worker
 
-from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
+from af3_tui.backend.ccd import ccd_display, ion_display
 from af3_tui.backend.config import save_user_settings
 from af3_tui.backend.dsub import DsubSubmitter, SubmitResult
 from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.json_builder import build_af3_dict
 from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.script import job_template_path
 from af3_tui.backend.store import JobStore
@@ -56,6 +57,7 @@ class PreviewScreen(Screen):
     #name_hint { padding-left: 28; }
     #seed_hint { padding-left: 12; margin-bottom: 1; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
+    #input_options_summary { height: auto; margin-bottom: 1; }
     #quota { height: auto; text-style: bold; }
     #quota { margin-bottom: 1; }
     #result { height: auto; }
@@ -116,6 +118,7 @@ class PreviewScreen(Screen):
                     yield Switch(value=self.job.use_sharded_search, id="sharded_search")
             yield Label(tr("Input summary"))
             yield DataTable(id="summary_table")
+            yield Static(id="input_options_summary", markup=False)
             yield Static(id="quota")
             yield Static(id="result")
         with Horizontal(id="preview_actions"):
@@ -128,6 +131,7 @@ class PreviewScreen(Screen):
         table.add_columns(tr("Type"), tr("Copies"), tr("Sequence"))
         for row in self._summary_rows():
             table.add_row(*row)
+        self.query_one("#input_options_summary", Static).update(self._input_options_summary())
         self.query_one("#model_seed", Input).disabled = not self.job.model_seeds
         remaining = self._remaining_jobs()
         quota_text = (
@@ -156,15 +160,84 @@ class PreviewScreen(Screen):
                 details = entity.sequence
             elif entity.entity_type == EntityType.ION:
                 details = ion_display(entity.ccd_code or "")
-            elif entity.entity_type == EntityType.LIGAND and entity.ccd_code:
-                details = ccd_display(entity.ccd_code)
-            elif entity.ccd_code:
-                name = ccd_name(entity.ccd_code)
-                details = f"{entity.ccd_code} – {name}" if name else entity.ccd_code
+            elif entity.component_codes:
+                details = ", ".join(entity.component_codes)
+                if len(entity.component_codes) == 1:
+                    details = ccd_display(entity.component_codes[0])
             else:
                 details = entity.smiles
+            details = self._brief(details)
             rows.append((type_label, str(entity.copies), details))
         return rows
+
+    @staticmethod
+    def _brief(value: str, limit: int = 100) -> str:
+        text = " ".join(value.split())
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    def _input_options_summary(self) -> str:
+        """Summarize every configured JSON field without dumping large payloads."""
+        data = build_af3_dict(self.job)
+        lines = [f"dialect: {data['dialect']} · JSON version: {data['version']}"]
+        # Name and modelSeeds are editable immediately above this overview.
+        for index, (item, entity) in enumerate(zip(data["sequences"], self.job.entities), 1):
+            kind, body = next(iter(item.items()))
+            ids = body["id"]
+            identity = ", ".join(ids) if isinstance(ids, list) else ids
+            lines.append(f"{index}. {tr(_TYPE_LABELS[entity.entity_type])} · id: {self._brief(identity)}")
+            for key, value in body.items():
+                if key in ("id", "sequence", "ccdCodes", "smiles"):
+                    # Base inputs also appear in the table; include lengths and definition mode here.
+                    if key == "sequence":
+                        lines.append(f"   sequence: {tr('{count} residues', count=len(value))}")
+                    elif key == "ccdCodes":
+                        lines.append(f"   ccdCodes ({len(value)}): {self._brief(', '.join(value))}")
+                    elif key == "smiles":
+                        lines.append(f"   smiles: {self._brief(value)}")
+                    continue
+                if key in ("unpairedMsa", "pairedMsa"):
+                    summary = tr("Disabled (empty value)") if value == "" else tr(
+                        "Inline text: {count} characters", count=len(value))
+                elif key == "templates":
+                    if not value:
+                        lines.append("   templates: " + tr("Disabled (empty list)"))
+                        continue
+                    lines.append(f"   templates: {len(value)}")
+                    for number, template in enumerate(value, 1):
+                        source = template.get("mmcifPath") or tr(
+                            "Inline text: {count} characters", count=len(template.get("mmcif", "")))
+                        mapping = list(zip(template["queryIndices"], template["templateIndices"]))
+                        pairs = ", ".join(f"{q}→{t}" for q, t in mapping[:4])
+                        if len(mapping) > 4:
+                            pairs += ", …"
+                        lines.append(f"      {number}. {source}; queryIndices→templateIndices ({len(mapping)}): {pairs}")
+                    continue
+                elif key == "modifications":
+                    items = []
+                    for modification in value[:4]:
+                        code = modification.get("ptmType", modification.get("modificationType"))
+                        position = modification.get("ptmPosition", modification.get("basePosition"))
+                        items.append(f"{position}:{code}")
+                    summary = f"{len(value)} · " + self._brief(", ".join(items))
+                    if len(value) > 4:
+                        summary += ", …"
+                elif key.endswith("Path"):
+                    summary = value
+                else:
+                    summary = self._brief(str(value)) if value else tr("Empty value")
+                lines.append(f"   {key}: {summary}")
+        if data.get("bondedAtomPairs"):
+            bonds = data["bondedAtomPairs"]
+            lines.append(f"bondedAtomPairs: {len(bonds)}")
+            for left, right in bonds[:4]:
+                lines.append("   " + ":".join(map(str, left)) + " ↔ " + ":".join(map(str, right)))
+            if len(bonds) > 4:
+                lines.append("   …")
+        if self.job.user_ccd_path:
+            lines.append("userCCDPath: " + self.job.user_ccd_path)
+        if data.get("userCCD"):
+            lines.append("userCCD: " + tr("Inline text: {count} characters", count=len(data["userCCD"])))
+        return "\n".join(lines)
 
     def _seed_auto(self) -> bool:
         return self.query_one("#seed_auto", Switch).value

@@ -11,13 +11,18 @@ from textual.suggester import Suggester
 from textual.widgets import Input
 
 
+def normalize_path(value: str) -> str:
+    """Expand home and environment references as paths, without invoking a shell."""
+    return os.path.expanduser(os.path.expandvars(value))
+
+
 def _path_suggestion(raw_path: str) -> str:
     if not raw_path:
         return ""
     if raw_path == "~":
         return "~/"
 
-    path = Path(raw_path).expanduser()
+    path = Path(normalize_path(raw_path))
     if raw_path.endswith(os.sep):
         directory = path
         fragment = ""
@@ -67,6 +72,14 @@ class PathAutocompleteInput(Input):
         kwargs.setdefault("suggester", FilesystemPathSuggester())
         super().__init__(*args, **kwargs)
 
+    def on_blur(self) -> None:
+        self.value = normalize_path(self.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input is self:
+            self.value = normalize_path(self.value)
+            event.value = self.value
+
     def on_mount(self) -> None:
         self._update_suggestion()
 
@@ -75,6 +88,12 @@ class PathAutocompleteInput(Input):
             self._update_suggestion()
 
     def on_key(self, event: events.Key) -> None:
+        if event.key in ("enter", "tab", "right") and self.cursor_at_end:
+            expanded = normalize_path(self.value)
+            if expanded != self.value:
+                self.value = expanded
+                self.cursor_position = len(expanded)
+                self._update_suggestion()
         if event.key not in ("tab", "right") or not self.cursor_at_end:
             return
         suggestion = self._suggestion
