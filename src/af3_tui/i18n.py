@@ -40,7 +40,7 @@ _ZH = {
     "CCD Code": "CCD 编码",
     "Ligand CCD": "配体 CCD",
     "Ion CCD": "离子 CCD",
-    "Or SMILES (ligand)": "或输入 SMILES（配体）",
+    "Enter SMILES (ligand)": "输入 SMILES（配体）",
     "Protein sequence (plain text or FASTA)": "蛋白质序列（纯文本或 FASTA）",
     "DNA sequence (5′ to 3′)": "DNA 序列（5′ 到 3′）",
     "RNA sequence (5′ to 3′)": "RNA 序列（5′ 到 3′）",
@@ -302,6 +302,10 @@ _ZH = {
     "AF3 version (whole job)": "AF3 版本（整个作业）",
     "AF3 version is a job setting; BH descriptions require BH.": "AF3 版本是作业级设置；填写描述前请在化学设置中选择 BH。",
     "Reset job chemistry": "重置作业化学配置",
+    "AF3 execution script version": "AF3 执行脚本版本",
+    "Description (JSON v4)": "实体描述（JSON v4）",
+    "JSON descriptions require a compatible execution script selected in Review and Submit.": "实体描述属于 JSON 格式字段；请在提交预览中选择兼容的执行脚本。",
+    "Choose {review}, then verify the job name, queue, AF3 execution script version, seed, and input summary.": "选择{review}，然后核对作业名称、队列、AF3 执行脚本版本、随机种子和输入摘要。",
 }
 
 def current_language() -> str:

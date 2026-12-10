@@ -39,10 +39,9 @@ class EntityDetailsScreen(ModalScreen[bool]):
             if self.section == 'identity':
                 yield Label(tr('Chain IDs (one per copy, comma-separated)'))
                 yield Input(','.join(self.entity.ids), id='field_ids')
-                yield Label(tr('Description (BH only)'))
+                yield Label(tr('Description (JSON v4)'))
                 yield Input(self.entity.description or '', id='field_description')
-                if self.job.af3_version == 'hw':
-                    yield Static(tr('AF3 version is a job setting; BH descriptions require BH.'), id='identity_version_help')
+                yield Static(tr('JSON descriptions require a compatible execution script selected in Review and Submit.'), id='identity_version_help')
             if ligand and self.section == "ligand":
                 yield Label(tr('Ligand definition'))
                 yield Select([(tr('None'), 'none'), (tr('CCD components'), 'ccd'), ('SMILES', 'smiles')],
@@ -113,7 +112,6 @@ class EntityDetailsScreen(ModalScreen[bool]):
                 self.notify(str(exc), severity='error')
                 return
             self.job.entities[index] = replacement
-            self.job.af3_version = candidate.af3_version
             self.job.bonded_atom_pairs = candidate.bonded_atom_pairs
             self.dismiss(True)
 
@@ -131,8 +129,6 @@ class JobChemistryScreen(ModalScreen[bool]):
         ids = [(value, value) for entity in self.job.entities for value in entity.ids]
         with VerticalScroll(id='fields_dialog'):
             yield Label(tr('Chemistry settings'))
-            yield Label(tr('AF3 version (whole job)'))
-            yield Select([('HW', 'hw'), ('BH', 'bh')], value=self.job.af3_version, allow_blank=False, id='chemistry_version')
             yield Static(tr('Residue positions start at 1. Atom names must match the CCD. Built-in CCD atom names are checked by the AF3 backend.'), id='fields_help')
             for side in ('a', 'b'):
                 with Horizontal():
@@ -177,7 +173,6 @@ class JobChemistryScreen(ModalScreen[bool]):
 
     def _candidate(self, bonds):
         candidate = self.job.model_copy(deep=True)
-        candidate.af3_version = self.query_one("#chemistry_version", Select).value
         mode = self.query_one('#ccd_mode', Select).value
         candidate.user_ccd = self.query_one('#user_ccd_text', TextArea).text if mode == 'text' else None
         path = self.query_one('#user_ccd_path', PathAutocompleteInput).value.strip()
@@ -232,7 +227,6 @@ class JobChemistryScreen(ModalScreen[bool]):
                 self.job.bonded_atom_pairs = candidate.bonded_atom_pairs
                 self.job.user_ccd = candidate.user_ccd
                 self.job.user_ccd_path = None
-                self.job.af3_version = candidate.af3_version
                 self.dismiss(True)
         except (ValueError, OSError) as exc:
             self.notify(str(exc), severity='error')

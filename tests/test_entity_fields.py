@@ -81,11 +81,13 @@ def test_complete_input_roundtrip_and_draft(tmp_path):
 def test_hw_compatibility_and_ccd_file_embedding(tmp_path):
     spec = job(tmp_path, user_ccd=CCD)
     spec.entities[0].description = 'BH only'
-    with pytest.raises(ValueError, match='descriptions require BH'):
-        build_af3_dict(spec)
+    assert build_af3_dict(spec)['version'] == 4
+    from af3_tui.backend.chemistry import validate_execution_compatibility
+    with pytest.raises(ValueError, match='HW execution script'):
+        validate_execution_compatibility(spec)
     spec.entities[0].description = None
     spec.version = 4
-    assert build_af3_dict(spec)['version'] == 2
+    assert build_af3_dict(spec)['version'] == 4
     file = tmp_path / 'component.cif.gz'
     file.write_bytes(gzip.compress(CCD.encode()))
     spec.user_ccd, spec.user_ccd_path = None, str(file)
@@ -541,9 +543,9 @@ def test_entity_and_job_options_are_separate(tmp_path):
             await click(pilot, compose, '#btn_job_chemistry')
             modal = app.screen
             assert isinstance(modal, JobChemistryScreen)
-            modal.query_one('#chemistry_version', Select).value = 'bh'
+            assert not modal.query('#chemistry_version')
             await click(pilot, modal, '#chemistry_save')
-            assert spec.af3_version == 'bh'
+            assert spec.af3_version == 'hw'
             assert compose._selected == 1
     asyncio.run(check())
 
@@ -705,4 +707,84 @@ def test_clear_uncommitted_ligand_does_not_change_previous_entity(tmp_path):
             assert compose.query_one('#ent_ligand_mode', Select).value == 'none'
             assert compose.query_one('#ent_smiles', Input).value == ''
             assert [entity.model_dump() for entity in spec.entities] == old
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('version', [1, 2, 3, 4])
+def test_json_version_does_not_select_execution_script(tmp_path, version):
+    spec = job(tmp_path)
+    spec.version = version
+    data = build_af3_dict(spec)
+    assert data['version'] == version
+    path = tmp_path / 'input.json'
+    path.write_text(json.dumps(data))
+    imported = import_any_json(path)
+    assert imported.af3_version == 'hw'
+    assert imported.version == version
+    imported.af3_version = 'bh'
+    assert build_af3_dict(imported) == data
+
+
+def test_descriptions_are_preserved_without_inferred_script_selection(tmp_path):
+    from af3_tui.backend.json_builder import write_af3_json
+    from af3_tui.backend.dsub import DsubSubmitter
+
+    spec = job(tmp_path)
+    spec.entities[0].description = 'JSON metadata, not an execution setting'
+    data = build_af3_dict(spec)
+    assert data['version'] == 4 and spec.af3_version == 'hw'
+    path = tmp_path / 'input.json'
+    path.write_text(json.dumps(data))
+    imported = import_any_json(path)
+    assert imported.af3_version == 'hw'
+    assert build_af3_dict(imported) == data
+    store = JobStore(tmp_path / 'jobs')
+    result = DsubSubmitter(store).submit(imported, dry_run=True)
+    assert not result.ok and 'HW execution script' in result.message
+    assert not list(store.root.iterdir())
+    imported.af3_version = 'bh'
+    assert build_af3_dict(imported) == data
+    prepared = tmp_path / 'preparation.json'
+    write_af3_json(imported, prepared, target_script='bh', preparation=True)
+    preparation = json.loads(prepared.read_text())
+    assert preparation['version'] == 2
+    assert 'description' not in preparation['sequences'][0]['protein']
+    assert imported.entities[0].description is not None
+
+
+def test_script_selected_in_preview_not_chemical_settings(tmp_path):
+    from af3_tui.screens.preview import PreviewScreen
+
+    async def check():
+        spec = job(tmp_path)
+        spec.entities[0].description = 'annotation'
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            compose = ComposeScreen(spec)
+            await app.push_screen(compose)
+            await pilot.pause()
+            compose.action_preview()
+            await pilot.pause()
+            preview = app.screen
+            assert isinstance(preview, PreviewScreen)
+            assert not preview._apply_submission_fields()
+            preview.query_one('#af3_version', Select).value = 'bh'
+            assert preview._apply_submission_fields()
+            assert preview.job.af3_version == 'bh'
+            assert build_af3_dict(preview.job)['version'] == 4
+    asyncio.run(check())
+
+
+def test_description_editing_does_not_change_execution_script(tmp_path):
+    async def check():
+        spec = job(tmp_path)
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            modal = EntityDetailsScreen(spec.entities[0], spec)
+            await app.push_screen(modal)
+            modal.query_one('#field_description', Input).value = 'JSON metadata'
+            await click(pilot, modal, '#field_save')
+            assert spec.entities[0].description == 'JSON metadata'
+            assert spec.af3_version == 'hw'
+            assert build_af3_dict(spec)['version'] == 4
     asyncio.run(check())

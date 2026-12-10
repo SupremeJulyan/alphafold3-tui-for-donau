@@ -143,8 +143,6 @@ def validate_chemistry(job):
         EntitySpec.model_validate(entity.model_dump())
         if entity.smiles and entity.component_codes:
             raise ValueError('Choose CCD components or SMILES, not both')
-        if entity.description and job.af3_version != 'bh':
-            raise ValueError('Entity descriptions require BH; switch AF3 version or clear the description')
         for chain_id in entity.ids:
             chains[chain_id] = entity
     seen = set()
@@ -169,3 +167,10 @@ def validate_chemistry(job):
             if code in components and atom not in components[code]['_chem_comp_atom.atom_id']:
                 raise ValueError('Unknown atom ' + atom + ' in CCD ' + code)
     return text
+
+
+def validate_execution_compatibility(job, *, script=None):
+    """Check the selected script's parser without changing JSON schema or script choice."""
+    selected = script or job.af3_version
+    if selected == 'hw' and any(entity.description is not None for entity in job.entities):
+        raise ValueError('The HW execution script does not support entity descriptions; select BH or clear descriptions')

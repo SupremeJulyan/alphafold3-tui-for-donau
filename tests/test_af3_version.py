@@ -18,7 +18,7 @@ def test_job_template_matches_version(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(script, "templates_dir", lambda: tmp_path)
     for version, filename in (("hw", "job_run.sh.j2"), ("bh", "local_run.sh.j2")):
         template = tmp_path / f"{version}_version" / filename
-        with pytest.raises(FileNotFoundError, match=f"AF3 version {version}"):
+        with pytest.raises(FileNotFoundError, match=f"AF3 execution script {version}"):
             script.job_template_path(JobSpec(af3_version=version))
         template.parent.mkdir()
         template.touch()

@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any, Optional
 
+from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.models import EntityType, JobSpec
 from af3_tui.backend.store import JobStore, parse_bh_job_id
@@ -145,6 +146,11 @@ class DsubSubmitter:
 
         spec = spec.model_copy(update={"entities": list(spec.entities)})
         spec.discard_stale_search_results()
+        if spec.run_inference:
+            try:
+                validate_execution_compatibility(spec)
+            except ValueError as exc:
+                return SubmitResult(False, job_dir or Path("."), None, str(exc))
         for index, entity in enumerate(spec.entities, start=1):
             if (
                 entity.entity_type == EntityType.PROTEIN

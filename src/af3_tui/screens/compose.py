@@ -214,7 +214,7 @@ class ComposeScreen(Screen):
                                 id="ent_ccd", prompt=tr("None"),
                                 allow_blank=True,
                             )
-                            yield Label(tr("Or SMILES (ligand)"), id="smiles_label")
+                            yield Label(tr("Enter SMILES (ligand)"), id="smiles_label")
                             yield Input(id="ent_smiles", placeholder="optional SMILES")
                             yield Label(tr("CCD Code"), id="ccd_code_label")
                             yield Input(id="ent_ccd_code", placeholder="e.g. ATP")
@@ -278,7 +278,7 @@ class ComposeScreen(Screen):
     def _job_workflow_help() -> str:
         submit_steps = (
             "Add the required entities and fill in their inputs, or import a job JSON file.",
-            "Choose {review}, then verify the job name, queue, AF3 version, seed, and input summary.",
+            "Choose {review}, then verify the job name, queue, AF3 execution script version, seed, and input summary.",
             "Choose {submit}. After a successful submission, the job list opens automatically.",
         )
         view_steps = (
@@ -337,7 +337,7 @@ class ComposeScreen(Screen):
         self.query_one("#entity_type_label", Label).update(tr("Entity type"))
         self.query_one("#copies_label", Label).update(tr("Copies"))
         self.query_one("#ligand_ccd_label", Label).update(tr("Ligand CCD"))
-        self.query_one("#smiles_label", Label).update(tr("Or SMILES (ligand)"))
+        self.query_one("#smiles_label", Label).update(tr("Enter SMILES (ligand)"))
         self.query_one("#ccd_code_label", Label).update(tr("CCD Code"))
         self.query_one("#ion_label", Label).update(tr("Ion CCD"))
         self.query_one("#ent_type", Select).set_options([

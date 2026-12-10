@@ -74,7 +74,7 @@ def job_template_path(spec: JobSpec) -> Path:
     )
     path = templates_dir() / relative_path
     if not path.is_file():
-        raise FileNotFoundError(f"AF3 version {spec.af3_version} template missing: {path}")
+        raise FileNotFoundError(f"AF3 execution script {spec.af3_version} template missing: {path}")
     return path
 
 

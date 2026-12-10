@@ -246,6 +246,7 @@ class JobSpec(BaseModel):
     jobs_root: Optional[str] = None
     output_dir: Optional[str] = None
     run_inference: bool = True
+    # Execution script variant, independent of the input JSON schema version.
     af3_version: Literal["hw", "bh"] = "hw"
     use_sharded_search: bool = True
 
@@ -264,6 +265,7 @@ class JobSpec(BaseModel):
     dsub: DsubResources = Field(default_factory=DsubResources)
     model_dir: Optional[str] = None
     dialect: str = "alphafold3"
+    # Input JSON schema version; encoding may raise it for newer input fields.
     version: int = 1
 
     @field_validator("name")

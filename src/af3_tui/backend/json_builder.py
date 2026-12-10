@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from af3_tui.backend.chemistry import ensure_ids, validate_chemistry, read_input_text
+from af3_tui.backend.chemistry import ensure_ids, validate_chemistry, read_input_text, validate_execution_compatibility
 from af3_tui.backend.models import (
     EntitySpec,
     EntityType,
@@ -122,10 +122,10 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
             raise ValueError(f"Unknown entity type: {ent.entity_type}")
 
     for item, entity in zip(sequences, spec.entities):
-        if entity.description and spec.uses_bh_launcher:
+        if entity.description is not None:
             next(iter(item.values()))["description"] = entity.description
-    version = min(spec.version, 2) if not spec.uses_bh_launcher else spec.version
-    if any(e.description for e in spec.entities) and spec.uses_bh_launcher:
+    version = spec.version
+    if any(e.description is not None for e in spec.entities):
         version = max(version, 4)
     if any(
         template.mmcif_path
@@ -154,8 +154,18 @@ def build_af3_dict(spec: JobSpec) -> Dict[str, Any]:
     return result
 
 
-def write_af3_json(spec: JobSpec, path: Path) -> Path:
+def write_af3_json(spec: JobSpec, path: Path, *, target_script: Optional[str] = None, preparation: bool = False) -> Path:
     data = build_af3_dict(spec)
+    # Conversion belongs at the execution boundary, not in the general JSON codec.
+    # The shared search pipeline uses the HW parser and does not need descriptions.
+    if preparation:
+        for item in data["sequences"]:
+            next(iter(item.values())).pop("description", None)
+        data["version"] = min(data["version"], 2)
+    elif target_script is not None:
+        validate_execution_compatibility(spec, script=target_script)
+        if target_script == "hw":
+            data["version"] = min(data["version"], 2)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -639,7 +649,6 @@ def _af3_dict_to_jobspec(data: Dict[str, Any]) -> JobSpec:
         model_seeds=seeds,
         dialect=str(data.get("dialect") or "alphafold3"),
         version=int(data.get("version") or 1),
-        af3_version="bh" if any(e.description for e in entities) or data.get("userCCDPath") else "hw",
         bonded_atom_pairs=data.get("bondedAtomPairs") or [],
         user_ccd=data.get("userCCD"),
         user_ccd_path=data.get("userCCDPath"),

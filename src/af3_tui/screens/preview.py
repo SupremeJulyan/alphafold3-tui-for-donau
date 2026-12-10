@@ -19,6 +19,7 @@ from af3_tui.backend.ccd import ccd_display, ccd_name, ion_display
 from af3_tui.backend.config import save_user_settings
 from af3_tui.backend.dsub import DsubSubmitter, SubmitResult
 from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.script import job_template_path
 from af3_tui.backend.store import JobStore
 from af3_tui.i18n import tr
@@ -87,7 +88,7 @@ class PreviewScreen(Screen):
                 yield Label(tr("Queue"))
                 yield Input(value=self.job.dsub.queue, id="dsub_queue")
             with Horizontal(classes="form-row"):
-                yield Label(tr("AF3 version"))
+                yield Label(tr("AF3 execution script version"))
                 yield Select(
                     [("hw", "hw"), ("bh", "bh")],
                     value=self.job.af3_version,
@@ -235,6 +236,11 @@ class PreviewScreen(Screen):
         self.job.name = JobSpec(name=name).name
         self.job.model_seeds = seeds
         self.job.dsub.queue = queue
+        try:
+            validate_execution_compatibility(self.job)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return False
         return True
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

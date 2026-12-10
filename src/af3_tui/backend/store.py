@@ -82,7 +82,7 @@ class JobStore:
         json_name = f"{spec.name}.json"
         json_rel = f"./input/{json_name}"
         json_path = job_dir / "input" / json_name
-        write_af3_json(spec, json_path)
+        write_af3_json(spec, json_path, target_script=spec.af3_version, preparation=not spec.run_inference)
 
         output_path = Path(spec.output_dir).expanduser().resolve() if spec.output_dir else job_dir / "output"
         output_path.mkdir(parents=True, exist_ok=True)
