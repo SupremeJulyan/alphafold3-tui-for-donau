@@ -15,7 +15,15 @@ class Af3TuiApp(App[None]):
     ENABLE_COMMAND_PALETTE = False
     CSS = """
     Screen { background: $surface; }
-    Input, TextArea, Select, Checkbox, Switch, DataTable, ListView, ListItem, SelectionList {
+    Input, TextArea, Checkbox, Switch, DataTable, ListView, ListItem, SelectionList {
+        border: round $primary;
+    }
+    Select {
+        border: none;
+        padding: 0;
+        height: 3;
+    }
+    SelectCurrent, SelectOverlay {
         border: round $primary;
     }
     Button {

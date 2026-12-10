@@ -115,7 +115,7 @@ class HistoryScreen(Screen):
 
     CSS = """
     #history_filters { height: auto; margin-bottom: 1; }
-    #history_search { width: 2fr; height: 5; }
+    #history_search { width: 2fr; height: 3; }
     #history_status { width: 1fr; }
     #page_size { width: 1fr; }
     HistoryScreen SelectCurrent, HistoryScreen SelectOverlay { border: round $primary; }
