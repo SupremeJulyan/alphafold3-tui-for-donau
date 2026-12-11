@@ -13,7 +13,6 @@ def new_job_spec() -> JobSpec:
         name="af3-job",
         entities=[],
         run_inference=True,
-        model_dir=defaults.get("model_dir"),
         dialect=(defaults.get("json") or {}).get("dialect", "alphafold3"),
         version=int((defaults.get("json") or {}).get("version", 1)),
         dsub=DsubResources(
