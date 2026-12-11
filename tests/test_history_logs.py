@@ -179,7 +179,7 @@ def test_submit_checks_every_prepared_query_after_reopening_draft(tmp_path):
     result = DsubSubmitter(store).submit(spec, dry_run=True)
 
     assert result.ok
-    data = json.loads((result.job_dir / "input" / "af3_job.json").read_text())
+    data = json.loads((result.job_dir / "input" / "af3-job.json").read_text())
     changed_protein, changed_rna, unchanged_rna = data["sequences"]
     assert "unpairedMsa" not in changed_protein["protein"]
     assert "pairedMsa" not in changed_protein["protein"]

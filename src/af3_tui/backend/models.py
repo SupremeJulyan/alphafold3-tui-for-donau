@@ -10,6 +10,34 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
 
+def job_name_error(name: str) -> Optional[str]:
+    """Check a single filename component used for the job's input JSON."""
+    if not name or not name.strip():
+        return "Name is required"
+    if name in {".", ".."}:
+        return "Job name cannot be . or .."
+    if name != name.strip():
+        return "Job name cannot start or end with whitespace"
+    if "/" in name or "\\" in name:
+        return "Job name cannot contain path separators"
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in name):
+        return "Job name cannot contain control characters"
+    try:
+        length = len(name.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "Job name contains invalid Unicode characters"
+    if length > 120:
+        return "Job name must not exceed 120 UTF-8 bytes"
+    return None
+
+
+def validate_job_name(name: str) -> str:
+    error = job_name_error(name)
+    if error:
+        raise ValueError(error)
+    return name
+
+
 class EntityType(str, Enum):
     PROTEIN = "protein"
     DNA = "dna"
@@ -237,7 +265,7 @@ class DsubResources(BaseModel):
 class JobSpec(BaseModel):
     """Full job description before materializing files."""
 
-    name: str = "af3_job"
+    name: str = "af3-job"
     entities: List[EntitySpec] = Field(default_factory=list)
     model_seeds: List[int] = Field(default_factory=list)
     bonded_atom_pairs: List[tuple[tuple[str, StrictInt, str], tuple[str, StrictInt, str]]] = Field(default_factory=list)
@@ -270,10 +298,8 @@ class JobSpec(BaseModel):
 
     @field_validator("name")
     @classmethod
-    def _sanitize_name(cls, v: str) -> str:
-        v = (v or "af3_job").strip()
-        v = re.sub(r"[^\w.:\-]+", "_", v)
-        return v[:120] or "af3_job"
+    def _validate_name(cls, v: str) -> str:
+        return validate_job_name(v or "af3-job")
 
     @property
     def uses_bh_launcher(self) -> bool:

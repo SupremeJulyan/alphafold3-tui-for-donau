@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
 from functools import partial
 from pathlib import Path
 import random
@@ -18,7 +17,7 @@ from textual.worker import get_current_worker
 from af3_tui.backend.ccd import ccd_display, ion_display
 from af3_tui.backend.config import save_user_settings
 from af3_tui.backend.dsub import DsubSubmitter, SubmitResult
-from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.models import EntityType, JobSpec, job_name_error
 from af3_tui.backend.json_builder import build_af3_dict
 from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.script import job_template_path
@@ -53,8 +52,8 @@ class PreviewScreen(Screen):
     #seed_value_label { width: 12; }
     #seed_auto { margin-left: 1; }
     #seed_auto_label { width: 6; margin-left: 1; }
-    #name_hint, #seed_hint { height: auto; color: $text-muted; }
-    #name_hint { padding-left: 28; }
+    #job_name_error { height: auto; color: $error; margin-bottom: 1; }
+    #seed_hint { height: auto; color: $text-muted; }
     #seed_hint { padding-left: 12; margin-bottom: 1; }
     #summary_table { height: auto; max-height: 12; margin: 1 0; }
     #input_options_summary { height: auto; margin-bottom: 1; }
@@ -72,8 +71,8 @@ class PreviewScreen(Screen):
         self.job = job
         self._on_queue_saved = on_queue_saved
         self._submitting = False
-        if job.name in ("", "af3_job"):
-            job.name = datetime.now().strftime("%Y-%m-%d_%H:%M")
+        if not job.name:
+            job.name = "af3-job"
 
     def compose(self) -> ComposeResult:
         seeds = ",".join(str(seed) for seed in self.job.model_seeds)
@@ -82,10 +81,7 @@ class PreviewScreen(Screen):
             with Horizontal(classes="form-row"):
                 yield Label(tr("Job name"))
                 yield Input(value=self.job.name, id="job_name")
-            yield Static(
-                tr("Generated name; edit if needed."),
-                id="name_hint",
-            )
+            yield Static(id="job_name_error", markup=False)
             with Horizontal(classes="form-row"):
                 yield Label(tr("Queue"))
                 yield Input(value=self.job.dsub.queue, id="dsub_queue")
@@ -243,7 +239,11 @@ class PreviewScreen(Screen):
         return self.query_one("#seed_auto", Switch).value
 
     def _refresh_submit_state(self) -> None:
-        valid = bool(self.query_one("#job_name", Input).value.strip())
+        error = job_name_error(self.query_one("#job_name", Input).value)
+        message = self.query_one("#job_name_error", Static)
+        message.update(tr(error) if error else "")
+        message.display = bool(error)
+        valid = error is None
         self.query_one("#btn_submit", Button).disabled = self._submitting or not valid
         self.query_one("#btn_back", Button).disabled = self._submitting
 
@@ -262,9 +262,10 @@ class PreviewScreen(Screen):
             seed_input.value = str(SEED_MIN)
 
     def _apply_submission_fields(self) -> bool:
-        name = self.query_one("#job_name", Input).value.strip()
-        if not name:
-            self.notify(tr("Name is required"), severity="warning")
+        name = self.query_one("#job_name", Input).value
+        error = job_name_error(name)
+        if error:
+            self.notify(tr(error), severity="warning")
             return False
 
         queue = self.query_one("#dsub_queue", Input).value.strip()

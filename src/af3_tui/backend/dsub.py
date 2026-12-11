@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.config import load_defaults
-from af3_tui.backend.models import EntityType, JobSpec
+from af3_tui.backend.models import EntityType, JobSpec, job_name_error
 from af3_tui.backend.store import JobStore, parse_bh_job_id
 from af3_tui.backend.timing import format_timing
 
@@ -136,6 +136,9 @@ class DsubSubmitter:
         dry_run: bool = False,
         job_dir: Optional[Path] = None,
     ) -> SubmitResult:
+        name_error = job_name_error(spec.name)
+        if name_error:
+            return SubmitResult(False, job_dir or Path("."), None, name_error)
         if not spec.entities:
             return SubmitResult(
                 ok=False,

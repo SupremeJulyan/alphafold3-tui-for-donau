@@ -5,6 +5,15 @@ from __future__ import annotations
 from af3_tui.backend.config import load_defaults
 
 _ZH = {
+    "Job name cannot be . or ..": "作业名称不能为 . 或 ..",
+    "Job name cannot start or end with whitespace": "作业名称首尾不能有空白",
+    "Job name cannot contain path separators": "作业名称不能包含路径分隔符 / 或 \\",
+    "Job name cannot contain control characters": "作业名称不能包含控制字符",
+    "Job name contains invalid Unicode characters": "作业名称包含无效的 Unicode 字符",
+    "Job name must not exceed 120 UTF-8 bytes": "作业名称不能超过 120 个 UTF-8 字节",
+    "Edit the job name if needed.": "可按需修改作业名称。",
+    "Output directory does not exist": "输出目录不存在",
+    "Exported ZIP: {path}": "已导出 ZIP：{path}",
     "{count} residues": "{count} 个残基",
     "Disabled (empty value)": "已关闭（空值）",
     "Disabled (empty list)": "已关闭（空列表）",

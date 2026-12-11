@@ -17,9 +17,9 @@ from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Se
 from rich.table import Table
 
 from af3_tui.backend.dsub import DsubSubmitter
-from af3_tui.backend.exporter import export_server_archive
+from af3_tui.backend.exporter import export_job_archive, export_output_directory
 from af3_tui.backend.json_builder import import_any_json
-from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
+from af3_tui.backend.models import EntitySpec, EntityType, JobSpec, job_name_error
 from af3_tui.backend.store import JobStore
 from af3_tui.backend.timing import TIMING_LINE
 from af3_tui.i18n import tr
@@ -69,7 +69,12 @@ class RenameJobScreen(ModalScreen[str]):
         if event.button.id == "btn_rename_job_cancel":
             self.dismiss("")
         elif event.button.id == "btn_rename_job_confirm":
-            self.dismiss(self.query_one("#rename_job_input", Input).value.strip())
+            name = self.query_one("#rename_job_input", Input).value
+            error = job_name_error(name)
+            if error:
+                self.notify(tr(error), severity="warning")
+                return
+            self.dismiss(name)
 
     def action_cancel(self) -> None:
         self.dismiss("")
@@ -489,13 +494,20 @@ class HistoryScreen(Screen):
             name = f"{name} ({tr('Data preparation')})"
         return f"{name} {job_id} {status_label} {elapsed_label}"
 
+    def _can_export(self, meta: dict) -> bool:
+        try:
+            export_output_directory(self.store.job_dir_for(str(meta.get("job_id") or "")), meta)
+        except (OSError, ValueError):
+            return False
+        return True
+
     def _set_detail_refresh_enabled(self, meta: dict) -> None:
         category = self._category(str(meta.get("status", "")))
         self.query_one("#btn_stop_job", Button).disabled = not (
             category == "in_progress"
             and bool(meta.get("dsub_job_id") or meta.get("preparation_dsub_job_id"))
         )
-        self.query_one("#btn_export", Button).disabled = self._exporting or category != "completed"
+        self.query_one("#btn_export", Button).disabled = self._exporting or not self._can_export(meta)
 
     def _clear_selection(self, message: str) -> None:
         self._selected_id = None
@@ -1126,10 +1138,8 @@ class HistoryScreen(Screen):
         if meta is None:
             self.notify("Select a job", severity="warning")
             return
-        if self._category(str(meta.get("status", ""))) != "completed":
-            self.notify(
-                "Only completed jobs can be exported", severity="warning"
-            )
+        if not self._can_export(meta):
+            self.notify(tr("Output directory does not exist"), severity="warning")
             return
         if self._exporting:
             return
@@ -1143,7 +1153,7 @@ class HistoryScreen(Screen):
             job_dir = self.store.job_dir_for(job_id).resolve()
             if job_dir.parent != self.store.root.resolve():
                 raise ValueError("Job path is outside the job store")
-            archive_path = export_server_archive(job_dir, self.store.read_meta(job_dir))
+            archive_path = export_job_archive(job_dir, self.store.read_meta(job_dir))
         except Exception as exc:
             if not get_current_worker().is_cancelled:
                 self.app.call_from_thread(self._export_finished, None, str(exc))
@@ -1163,7 +1173,7 @@ class HistoryScreen(Screen):
             self.app.copy_to_clipboard(str(archive_path))
         except Exception:
             pass
-        self.notify(f"Exported AlphaFold Server-compatible archive: {archive_path}")
+        self.notify(tr("Exported ZIP: {path}", path=archive_path))
 
     def _rename(self) -> None:
         meta = self._selected_meta()

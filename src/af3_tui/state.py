@@ -10,7 +10,7 @@ def new_job_spec() -> JobSpec:
     defaults = load_defaults()
     dsub_cfg = defaults.get("dsub") or {}
     return JobSpec(
-        name="af3_job",
+        name="af3-job",
         entities=[],
         run_inference=True,
         model_dir=defaults.get("model_dir"),

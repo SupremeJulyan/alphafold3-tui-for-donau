@@ -282,7 +282,27 @@ def configure_search_cpus(args, parser):
     if args.shard_count is not None and args.shard_count < 1:
         parser.error("shard count must be positive")
     if args.sharded_databases:
+        shard_count = max(
+            len(read_shards(directory, name)[1])
+            for name, directory in args.sharded_databases.items()
+        )
+        args.cpus = min(args.cpus, MAX_SEARCH_CPUS, shard_count * MAX_SHARD_THREADS)
         available = os.sched_getaffinity(0)
+        # This queue starts jobs on the last (isolated) CPU of each 38-CPU group.
+        isolated_cpus = {group * 38 + 37 for group in range(16)}
+        if available == isolated_cpus:
+            compute_cpus = {
+                group * 38 + offset
+                for group in range(16)
+                for offset in range(36)
+            }
+            compute_cpus = set(sorted(compute_cpus)[:args.cpus])
+            try:
+                os.sched_setaffinity(0, compute_cpus)
+            except OSError as error:
+                parser.error(f"Cannot bind MSA search to {len(compute_cpus)} compute CPUs: {error}")
+            available = os.sched_getaffinity(0)
+            print(f"MSA search rebound to {len(available)} compute CPUs", flush=True)
         args.cpus = min(args.cpus, MAX_SEARCH_CPUS, len(available))
         args.numa_cpus = read_numa_cpu_groups(available)
         os.environ["HMMER_AFFINITY"] = ",".join(map(str, sorted(available)))

@@ -103,15 +103,17 @@ class ComposeScreen(Screen):
     #editor_help { display: none; height: auto; padding: 0 2; color: $text-muted; }
     #btn_about_editor { margin-bottom: 1; }
     #top_actions { height: auto; align-horizontal: right; }
-    #entity_workspace { layout: grid; grid-size: 2 1; grid-columns: 2fr 3fr; grid-rows: auto; height: auto; }
-    #entity_order { width: 4fr; }
-    #entity_add { width: 4fr; }
+    #entity_workspace { layout: grid; grid-size: 2 1; grid-columns: 1fr 1fr; grid-gutter: 0 2; grid-rows: auto; height: auto; }
+    #entity_order { width: 1fr; margin-right: 2; }
+    #entity_add { width: 1fr; }
     #import_form_row { height: auto; }
-    #entity_sidebar { height: 100%; min-height: 8; margin-right: 1; }
+    #entity_sidebar { height: 100%; min-height: 8; }
     #entity_order { height: auto; }
     #import_file_actions { height: auto; align-horizontal: right; }
     #entity_order Button, #entity_add Button,
-    #import_file_actions Button { width: 1fr; min-width: 0; max-width: 18; height: 3; }
+    #import_file_actions Button { width: 1fr; min-width: 0; height: 3; }
+    #import_file_actions Button { max-width: 18; }
+    #btn_clear, #btn_import { margin-right: 0; }
     #entity_list { position: absolute; height: 100%; width: 100%; border: round $primary; }
     #empty_entities { color: $text-muted; padding: 1 2; }
     #entity_add { height: auto; align-horizontal: right; }

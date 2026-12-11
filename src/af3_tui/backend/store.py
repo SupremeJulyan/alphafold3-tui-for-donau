@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import write_af3_json
-from af3_tui.backend.models import JobSpec
+from af3_tui.backend.models import JobSpec, validate_job_name
 from af3_tui.backend.script import write_job_run_sh
 from af3_tui.paths import default_jobs_root, project_root
 
@@ -52,6 +52,7 @@ class JobStore:
         self._summary_cache: Dict[Path, tuple[tuple[int, int, int], Dict[str, Any]]] = {}
 
     def create_job_dir(self, spec: JobSpec) -> Path:
+        validate_job_name(spec.name)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         job_id = f"{stamp}_{_slug(spec.name)}_{uuid.uuid4().hex[:6]}"
         job_dir = self.root / job_id
@@ -69,6 +70,7 @@ class JobStore:
         prepared_output: Optional[Path] = None,
     ) -> Path:
         """Write input JSON, job_run.sh, and meta.json under job_dir."""
+        validate_job_name(spec.name)
         registry = FlagRegistry.from_config()
         flags = registry.resolve_defaults(spec.flag_overrides)
         for name in ("json_path", "output_dir", "model_dir", "run_data_pipeline", "run_inference"):

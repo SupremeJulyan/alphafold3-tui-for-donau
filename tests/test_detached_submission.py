@@ -20,7 +20,7 @@ def test_workflow_continues_after_submitting_process_exits(
     commands = {
         "dsub": """
 from pathlib import Path
-Path("output/af3_job.json").write_text("{}")
+Path("output/af3-job.json").write_text("{}")
 print("Submit job <12341> successfully")
 """,
         "djob": """

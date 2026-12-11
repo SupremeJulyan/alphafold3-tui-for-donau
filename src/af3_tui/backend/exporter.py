@@ -207,8 +207,8 @@ def _add_auxiliary_inputs(
         archive.writestr(archive_name, content)
 
 
-def export_server_archive(job_dir: Path, meta: dict[str, Any]) -> Path:
-    """Create a flat AlphaFold Server-style ZIP for a completed AF3 job."""
+def export_output_directory(job_dir: Path, meta: dict[str, Any]) -> Path:
+    """Return the stored output directory eligible for ZIP export."""
     job_dir = job_dir.resolve()
     output_root = Path((meta.get("paths") or {}).get("output") or job_dir / "output")
     if not output_root.is_absolute():
@@ -216,6 +216,16 @@ def export_server_archive(job_dir: Path, meta: dict[str, Any]) -> Path:
     output_root = output_root.resolve()
     if not output_root.is_relative_to(job_dir):
         raise ValueError("Output directory is outside the stored job directory")
+
+    if not output_root.is_dir():
+        raise FileNotFoundError(f"Output directory does not exist: {output_root}")
+    return output_root
+
+
+def export_server_archive(job_dir: Path, meta: dict[str, Any]) -> Path:
+    """Create a flat AlphaFold Server-style ZIP for a completed AF3 job."""
+    job_dir = job_dir.resolve()
+    output_root = export_output_directory(job_dir, meta)
 
     data_paths = sorted(output_root.rglob("*_data.json"))
     if not data_paths:
@@ -270,3 +280,30 @@ def export_server_archive(job_dir: Path, meta: dict[str, Any]) -> Path:
         raise
     return archive_path
 
+
+
+def export_job_archive(job_dir: Path, meta: dict[str, Any]) -> Path:
+    """Export complete results in Server format, or archive available output as-is."""
+    job_dir = job_dir.resolve()
+    output_root = export_output_directory(job_dir, meta)
+    try:
+        return export_server_archive(job_dir, meta)
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        # Failed/preparation jobs need not have data JSON, samples, or terms yet.
+        pass
+    job_name = _safe_job_name(str(meta.get("name") or job_dir.name))
+    archive_path = job_dir / f"fold_{job_name}.zip"
+    temporary_path = archive_path.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(output_root, "output/")
+            for source in sorted(output_root.rglob("*")):
+                # Avoid following links outside output or including the ZIP itself.
+                if source.is_symlink() or source.resolve() in (archive_path, temporary_path):
+                    continue
+                archive.write(source, str(Path("output") / source.relative_to(output_root)))
+        temporary_path.replace(archive_path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    return archive_path

@@ -155,3 +155,35 @@ def test_hmmer_inherits_cpu_set_and_worker_recovers_it_on_failure(monkeypatch):
     with pytest.raises(RuntimeError, match="simulated search failure"):
         run_hmmer(["jackhmmer"], selected)
     assert os.sched_getaffinity(0) == previous
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+@pytest.mark.parametrize("shard_count", [8, 64, 72, 100])
+def test_search_rebinds_queue_isolated_cpus(monkeypatch, isolated, shard_count):
+    import argparse
+
+    configure = runpy.run_path(str(TEMPLATE))["configure_search_cpus"]
+    initial = {group * 38 + 37 for group in range(16)} if isolated else {0, 1}
+    current = [initial]
+    bindings = []
+
+    def bind(pid, cpus):
+        bindings.append(set(cpus))
+        current[0] = set(cpus)
+
+    monkeypatch.setattr(configure.__globals__["os"], "sched_getaffinity", lambda pid: current[0])
+    monkeypatch.setattr(configure.__globals__["os"], "sched_setaffinity", bind)
+    monkeypatch.setenv("HMMER_AFFINITY", "")
+    monkeypatch.setitem(configure.__globals__, "read_numa_cpu_groups", lambda cpus: [sorted(cpus)])
+    monkeypatch.setitem(configure.__globals__, "read_shards",
+                        lambda directory, name: ({}, [None] * shard_count))
+    args = SimpleNamespace(cpus=576, jackhmmer_cpus=8, nhmmer_cpus=8,
+                           shard_count=shard_count, sharded_databases={"db": Path(".")})
+    configure(args, argparse.ArgumentParser())
+    budget = min(576, shard_count * 8)
+    compute_cpus = sorted(group * 38 + offset for group in range(16) for offset in range(36))
+    expected = set(compute_cpus[:budget])
+    assert bindings == ([expected] if isolated else [])
+    assert args.cpus == (budget if isolated else 2)
+    assert set(args.numa_cpus[0]) == (expected if isolated else initial)
+    assert configure.__globals__["os"].environ["HMMER_AFFINITY"] == ",".join(map(str, sorted(current[0])))

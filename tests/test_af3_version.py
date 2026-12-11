@@ -204,7 +204,7 @@ def test_bh_waits_for_preprocessing(tmp_path, monkeypatch, final_state, write_ou
         return SimpleNamespace(stdout='{"job_id": "12342"}', stderr="", returncode=0)
 
     def prepared_path():
-        return calls[0][1] / "output" / "af3_job.json"
+        return calls[0][1] / "output" / "af3-job.json"
 
     def query(job_id):
         if job_id == "12342":
