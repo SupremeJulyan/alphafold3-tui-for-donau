@@ -536,6 +536,14 @@ class HistoryScreen(Screen):
         dsub_job_id = meta.get("dsub_job_id")
         spec = meta.get("spec") or {}
         if spec.get("af3_version") == "bh" and spec.get("run_inference", True):
+            preparation_id = meta.get("preparation_dsub_job_id")
+            if not dsub_job_id and preparation_id:
+                for candidate in self.store.list_jobs(include_hidden=True, summary_only=True):
+                    if (
+                        str(candidate.get("dsub_job_id")) == str(preparation_id)
+                        and (candidate.get("spec") or {}).get("run_inference") is False
+                    ):
+                        return self._stdout_path(candidate)
             scheduler_id = str(dsub_job_id or "")
             if not re.fullmatch(r"[0-9]+", scheduler_id):
                 return None

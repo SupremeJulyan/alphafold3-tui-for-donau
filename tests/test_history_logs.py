@@ -428,3 +428,28 @@ def test_active_logs_refresh_only_selected_job(tmp_path, monkeypatch):
             assert "updated log" not in screen.query_one("#detail", TextArea).text
 
     asyncio.run(check())
+
+
+def test_bh_search_reads_hidden_preparation_stdout(tmp_path, monkeypatch):
+    import asyncio
+
+    async def check():
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        screen = HistoryScreen(JobSpec(jobs_root=str(tmp_path / "tui-jobs")))
+        preparation = JobSpec(name="search", af3_version="bh", run_inference=False)
+        preparation.dsub.stdout = "af3_out_%J.log"
+        directory = screen.store.save_draft(preparation)
+        screen.store.update_status(directory, "running", dsub_job_id="12345",
+                                   extra={"hidden_from_history": True})
+        log = directory / "af3_out_12345.log"
+        log.write_text("MSA search running\n", encoding="utf-8")
+        meta = {
+            "job_id": "bh-main", "preparation_dsub_job_id": "12345",
+            "spec": {"af3_version": "bh", "run_inference": True},
+        }
+        assert screen._stdout_path(meta) == log
+        assert "MSA search running" in screen._log_text(meta, "in_progress")
+        meta["dsub_job_id"] = "67890"
+        assert screen._stdout_path(meta) == tmp_path / "jobs" / "lx-run" / "67890" / "stdout.log"
+
+    asyncio.run(check())
