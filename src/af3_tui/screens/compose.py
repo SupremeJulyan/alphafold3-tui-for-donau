@@ -244,8 +244,8 @@ class ComposeScreen(Screen):
                     yield Static(tr("Import job file"), id="import_title")
                     yield Static(tr("Format"), id="import_format_label")
                     yield RadioSet(
-                        RadioButton(tr("alphafold server"), value=True, id="import_server"),
-                        RadioButton("run_alphafold.py", id="import_alphafold"),
+                        RadioButton("run_alphafold.py", value=True, id="import_alphafold"),
+                        RadioButton(tr("alphafold server"), id="import_server"),
                         id="import_format",
                     )
                     yield PathAutocompleteInput(
@@ -857,7 +857,7 @@ class ComposeScreen(Screen):
             return False
         expected_dialect = (
             "alphafoldserver"
-            if self.query_one("#import_format", RadioSet).pressed_index == 0
+            if self.query_one("#import_server", RadioButton).value
             else "alphafold3"
         )
         try:

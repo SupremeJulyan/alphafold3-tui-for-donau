@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 from textual.app import App
-from textual.widgets import Input, Select
+from textual.widgets import Input, RadioButton, RadioSet, Select
 
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.path_input import PathAutocompleteInput
@@ -45,6 +45,34 @@ def test_ccd_file_path_accepts_keyboard_completion(tmp_path, key):
             await pilot.press(key)
             assert path.value == str(target)
             assert screen.focused is path
+    asyncio.run(check())
+
+
+def test_import_format_order_and_parser(tmp_path, monkeypatch):
+    dialects = []
+
+    def load_jobs(path, *, expected_dialect):
+        dialects.append(expected_dialect)
+        return []
+
+    monkeypatch.setattr("af3_tui.screens.compose.load_jobs_json", load_jobs)
+
+    async def check():
+        app = App()
+        async with app.run_test(size=(120, 45)) as pilot:
+            screen = ComposeScreen(JobSpec(jobs_root=str(tmp_path)))
+            await app.push_screen(screen)
+            screen._open_import_form()
+            formats = screen.query_one("#import_format", RadioSet)
+            assert [b.id for b in formats.query(RadioButton)] == ["import_alphafold", "import_server"]
+            assert formats.pressed_index == 0
+            screen.query_one("#import_path", Input).value = str(tmp_path / "job.json")
+            screen._parse_import()
+            formats.focus()
+            await pilot.press("down", "space")
+            screen._parse_import()
+            assert dialects == ["alphafold3", "alphafoldserver"]
+
     asyncio.run(check())
 
 
