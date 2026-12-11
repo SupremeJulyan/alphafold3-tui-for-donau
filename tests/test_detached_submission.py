@@ -127,4 +127,4 @@ def test_history_refreshes_when_background_submission_fails(tmp_path, monkeypatc
 
     screen._query_and_sync_donau_statuses()
 
-    assert results == [(True, [])]
+    assert results == [(True, [], False)]

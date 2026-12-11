@@ -910,6 +910,7 @@ class ComposeScreen(Screen):
             self._submit_imported_jobs()
             return
 
+        imported[0].dsub.queue = self.job.dsub.queue
         self.load_spec(imported[0])
         additional = imported[1:]
         saved_additional = 0

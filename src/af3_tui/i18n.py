@@ -114,6 +114,7 @@ _ZH = {
     "N (cores <= 576)": "核心数（最多 576）",
     "Queue": "队列",
     "Queue is required": "请填写队列名",
+    "Could not save queue: {error}": "无法保存队列名：{error}",
     "run_alphafold arguments": "run_alphafold 参数",
     "Flag definitions are read from config/run_alphafold_flags.yaml.": "参数定义读取自 config/run_alphafold_flags.yaml。",
     "Core": "核心",

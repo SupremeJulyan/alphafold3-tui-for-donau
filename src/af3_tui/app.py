@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from textual.app import App
 
-from af3_tui.backend.config import load_user_settings, migrate_user_settings
+from af3_tui.backend.config import migrate_user_settings
 from af3_tui.backend.store import JobStore
 from af3_tui.screens.compose import ComposeScreen
 from af3_tui.state import new_job_spec
@@ -37,10 +37,9 @@ class Af3TuiApp(App[None]):
     def __init__(self) -> None:
         migrate_user_settings()
         super().__init__()
-        self.job = JobStore().load_current_draft() or new_job_spec()
-        saved_queue = (load_user_settings().get("dsub") or {}).get("queue")
-        if saved_queue:
-            self.job.dsub.queue = saved_queue
+        defaults = new_job_spec()
+        self.job = JobStore().load_current_draft() or defaults
+        self.job.dsub.queue = defaults.dsub.queue
 
     def on_mount(self) -> None:
         self.push_screen(ComposeScreen(self.job))

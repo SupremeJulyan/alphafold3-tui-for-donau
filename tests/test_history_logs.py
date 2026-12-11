@@ -392,7 +392,8 @@ def test_active_logs_refresh_only_selected_job(tmp_path, monkeypatch):
             directory = screen.store.save_draft(spec)
             screen.store.update_status(directory, "running")
             (directory / "out.log").write_text(name + " initial")
-        monkeypatch.setattr(screen, "_sync_donau_statuses", lambda: None)
+        sync_requests = []
+        monkeypatch.setattr(screen, "_sync_donau_statuses", lambda **kw: sync_requests.append(kw))
         reads = []
         original = screen._tail_file
 
@@ -418,9 +419,11 @@ def test_active_logs_refresh_only_selected_job(tmp_path, monkeypatch):
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert len(reads) == count
-            screen.action_refresh()
+            assert sync_requests == [{}]
+            assert await pilot.click("#btn_refresh")
             await app.workers.wait_for_complete()
             await pilot.pause()
+            assert sync_requests[-1] == {"recover": True}
             assert "updated log" in screen.query_one("#detail", TextArea).text
             screen._select_index(1)
             await app.workers.wait_for_complete()

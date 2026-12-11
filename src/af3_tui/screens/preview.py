@@ -70,6 +70,7 @@ class PreviewScreen(Screen):
         super().__init__()
         self.job = job
         self._on_queue_saved = on_queue_saved
+        self._remembered_queue = job.dsub.queue
         self._submitting = False
         if not job.name:
             job.name = "af3-job"
@@ -89,7 +90,7 @@ class PreviewScreen(Screen):
                 yield Label(tr("AF3 execution script version"))
                 yield Select(
                     [("hw", "hw"), ("bh", "bh")],
-                    value=self.job.af3_version,
+                    value="bh",
                     allow_blank=False,
                     id="af3_version",
                 )
@@ -317,14 +318,30 @@ class PreviewScreen(Screen):
             return False
         return True
 
+    def _remember_queue(self, queue: str) -> bool:
+        try:
+            save_user_settings({"dsub": {"queue": queue}})
+        except (OSError, ValueError) as exc:
+            self.notify(tr("Could not save queue: {error}", error=exc), severity="error")
+            return False
+        self._remembered_queue = queue
+        if self._on_queue_saved is not None:
+            self._on_queue_saved(queue)
+        return True
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_back":
+            queue = self.query_one("#dsub_queue", Input).value.strip()
+            if queue and queue != self._remembered_queue:
+                self._remember_queue(queue)
             self.app.pop_screen()
         elif event.button.id == "btn_submit":
             self.action_submit()
 
     def action_submit(self) -> None:
         if self._submitting or not self._apply_submission_fields():
+            return
+        if not self._remember_queue(self.job.dsub.queue):
             return
         self._submitting = True
         self._refresh_submit_state()
@@ -337,9 +354,6 @@ class PreviewScreen(Screen):
 
         try:
             job_template_path(spec)
-            save_user_settings({"dsub": {"queue": spec.dsub.queue}})
-            if self._on_queue_saved is not None and not worker.is_cancelled:
-                app.call_from_thread(self._on_queue_saved, spec.dsub.queue)
             result = DsubSubmitter().submit(spec)
         except Exception as exc:
             if not worker.is_cancelled:

@@ -16,6 +16,7 @@ from textual.worker import Worker, WorkerState, get_current_worker
 from textual.widgets import Button, Header, Input, Label, ListItem, ListView, Select, Static, TextArea
 from rich.table import Table
 
+from af3_tui.backend.bh_receipts import recover_bh_receipts
 from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.exporter import export_job_archive, export_output_directory
 from af3_tui.backend.json_builder import import_any_json
@@ -160,7 +161,7 @@ class HistoryScreen(Screen):
         self._status_sync_lock = Lock()
         self._detail_text: str | None = None
         self._detail_request: dict | None = None
-        self._detail_key: tuple[str, str, str] | None = None
+        self._detail_key: tuple[str, str, str, str] | None = None
         self._detail_loading = False
         self._exporting = False
         self._information_cache: dict[str, tuple[Path, int, int, Table]] = {}
@@ -211,7 +212,7 @@ class HistoryScreen(Screen):
                     yield Static(tr("Select a job to see information."), id="information")
 
     def on_mount(self) -> None:
-        self.action_refresh()
+        self._reload_history()
         self._sync_donau_statuses()
         self.set_interval(5, self._sync_donau_statuses)
 
@@ -322,6 +323,10 @@ class HistoryScreen(Screen):
         return category
 
     def action_refresh(self) -> None:
+        self._reload_history()
+        self._sync_donau_statuses(recover=True)
+
+    def _reload_history(self) -> None:
         self._detail_request = None
         self._load_history(refresh_detail=True)
 
@@ -535,6 +540,11 @@ class HistoryScreen(Screen):
             return None
         dsub_job_id = meta.get("dsub_job_id")
         spec = meta.get("spec") or {}
+        if meta.get("bh_log_dir"):
+            log_root = (Path.home() / "jobs" / "lx-run").resolve()
+            log_dir = Path(meta["bh_log_dir"]).resolve()
+            path = (log_dir / "stdout.log").resolve()
+            return path if log_dir.parent == log_root and path.parent == log_dir else None
         if spec.get("af3_version") == "bh" and spec.get("run_inference", True):
             preparation_id = meta.get("preparation_dsub_job_id")
             if not dsub_job_id and preparation_id:
@@ -574,7 +584,7 @@ class HistoryScreen(Screen):
         if not path.is_absolute():
             path = job_dir / path
         path = path.resolve()
-        if not path.is_relative_to(job_dir):
+        if not path.is_relative_to(job_dir) or (not spec and not path.is_file()):
             return None
         return path
 
@@ -598,7 +608,10 @@ class HistoryScreen(Screen):
 
     def _render_detail(self, meta: dict, *, open_log: bool = True) -> None:
         category = self._category(str(meta.get("status", "")))
-        key = (str(meta.get("job_id", "")), category, str(meta.get("timing_summary") or ""))
+        key = (
+            str(meta.get("job_id", "")), category, str(meta.get("timing_summary") or ""),
+            str(meta.get("bh_log_dir") or ""),
+        )
         if key != self._detail_key:
             self._detail_key = key
             self._detail_request = None
@@ -850,23 +863,29 @@ class HistoryScreen(Screen):
         result.update("[bold]EXAMPLE JOB[/bold] · Clone and reuse to run this example.")
 
     @work(thread=True, name="history-status-sync", group="history-status")
-    def _sync_donau_statuses(self) -> None:
-        if not self._status_sync_lock.acquire(blocking=False):
+    def _sync_donau_statuses(self, *, recover: bool = False) -> None:
+        # Periodic polls may be skipped; a manual refresh waits for the current poll.
+        if not self._status_sync_lock.acquire(blocking=recover):
             return
         try:
-            self._query_and_sync_donau_statuses()
+            if not get_current_worker().is_cancelled:
+                self._query_and_sync_donau_statuses(recover=recover)
         finally:
             self._status_sync_lock.release()
 
-    def _sync_status_from_donau(self, meta: dict) -> dict:
+    def _sync_status_from_donau(self, meta: dict, *, recovered: dict | None = None) -> dict:
         """Query Donau for one job and persist the latest status fields."""
-        dsub_job_id = meta.get("dsub_job_id")
+        recovered = recovered or {}
+        dsub_job_id = meta.get("dsub_job_id") or recovered.get("dsub_job_id")
         if not dsub_job_id:
             return {}
         info = self.submitter.query_job_info(str(dsub_job_id))
         state = info["state"]
         status = self.submitter.local_status(state)
         extra = {"donau_state": state}
+        for field in ("name", "bh_log_dir"):
+            if not meta.get(field) and recovered.get(field):
+                extra[field] = recovered[field]
         for field, key in (
             ("start_time", "scheduler_start_time"),
             ("end_time", "scheduler_end_time"),
@@ -876,43 +895,61 @@ class HistoryScreen(Screen):
                 continue
             if info.get(field) is not None:
                 extra[key] = info[field]
-        updates = {"status": status, **extra}
-        if meta.get("status") != status or any(
-            meta.get(key) != value for key, value in extra.items()
-        ):
+        updates = {"status": status, "dsub_job_id": str(dsub_job_id), **extra}
+        if any(meta.get(key) != value for key, value in updates.items()):
             self.store.update_status(
                 self.store.job_dir_for(str(meta["job_id"])),
                 status,
+                dsub_job_id=str(dsub_job_id),
                 extra=extra,
+                require_existing=True,
             )
         return updates
 
-    def _query_and_sync_donau_statuses(self) -> None:
+    def _query_and_sync_donau_statuses(self, *, recover: bool = False) -> None:
         changed = False
         errors = []
         active_statuses = {"submitted", "running", "queued", "waiting", "pending"}
         previous_jobs = {meta["job_id"]: meta for meta in self._history_snapshot}
-        for meta in self._history_jobs():
+        jobs = self._history_jobs()
+        recoveries = {}
+        if recover:
+            recoveries = recover_bh_receipts(
+                (self.store.job_dir_for(str(meta["job_id"])) for meta in jobs
+                 if not (meta.get("bh_log_dir") or meta.get("spec"))
+                 and meta.get("donau_state")
+                 and str(meta.get("status", "")).lower() in active_statuses | {"completed", "failed"}),
+                Path.home() / "jobs" / "lx-run",
+            )
+        for meta in jobs:
             previous = previous_jobs.get(meta["job_id"])
             if previous is not None and (
                 previous.get("timing_summary") != meta.get("timing_summary")
                 or (previous.get("phase") and previous != meta)
             ):
                 changed = True
+            recovered = recoveries.get(self.store.job_dir_for(str(meta["job_id"])))
             dsub_job_id = meta.get("dsub_job_id")
-            if not dsub_job_id or str(meta.get("status", "")).lower() not in active_statuses:
+            if recovered and dsub_job_id and str(dsub_job_id) != recovered["dsub_job_id"]:
+                recovered = None
+            if not recovered and (
+                not dsub_job_id or str(meta.get("status", "")).lower() not in active_statuses
+            ):
                 continue
             try:
-                updates = self._sync_status_from_donau(meta)
+                updates = self._sync_status_from_donau(meta, recovered=recovered)
                 if any(meta.get(key) != value for key, value in updates.items()):
                     changed = True
             except Exception as exc:
                 errors.append(f"{meta.get('job_id', '?')}: {exc}")
-        self.app.call_from_thread(self._status_sync_finished, changed, errors)
+        self.app.call_from_thread(self._status_sync_finished, changed, errors, recover)
 
-    def _status_sync_finished(self, changed: bool, errors: list[str]) -> None:
+    def _status_sync_finished(self, changed: bool, errors: list[str], refresh_detail: bool = False) -> None:
         if changed:
-            self._load_history()
+            if refresh_detail:
+                self._reload_history()
+            else:
+                self._load_history()
         if errors:
             message = f"Could not refresh {len(errors)} Donau job status(es): {errors[0]}"
             if message != self._last_status_error:
@@ -1034,7 +1071,7 @@ class HistoryScreen(Screen):
             return
         meta = self._selected_meta()
         if meta is None:
-            self.action_refresh()
+            self._reload_history()
             return
         job_id = str(meta.get("job_id", ""))
         job_label = str(meta.get("name") or job_id)
@@ -1045,7 +1082,7 @@ class HistoryScreen(Screen):
             return
         if self._selected_id == job_id:
             self._selected_id = None
-        self.action_refresh()
+        self._reload_history()
         self.notify(tr("Removed {job_label} from history. Files were kept.", job_label=job_label))
 
     def _clone_spec(self, meta: dict) -> JobSpec:
@@ -1202,7 +1239,7 @@ class HistoryScreen(Screen):
             except Exception as exc:
                 self.notify(f"Rename failed: {exc}", severity="error")
                 return
-            self.action_refresh()
+            self._reload_history()
             self.notify(f"Renamed to {new_name}")
 
         self.app.push_screen(RenameJobScreen(current), apply)

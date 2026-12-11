@@ -6,7 +6,9 @@ from shutil import copytree
 
 import pytest
 import yaml
-from textual.widgets import Input
+from textual.widgets import Input, Select
+
+from af3_tui.app import Af3TuiApp
 
 from af3_tui.backend import config
 from af3_tui.backend.exporter import _server_job_request
@@ -14,6 +16,7 @@ from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
 from af3_tui.backend.store import JobStore, editable_job_spec
 from af3_tui.screens.advanced import AdvancedScreen
 from af3_tui.screens.history import HistoryScreen
+from af3_tui.screens.preview import PreviewScreen
 from test_control_layout import StyledApp
 
 
@@ -149,3 +152,32 @@ def test_settings_show_only_explicit_paths_and_unchanged_save_does_not_freeze_de
             await pilot.pause()
             assert job.flag_overrides == {}
     asyncio.run(check())
+
+
+def test_submission_remembers_queue_without_submitting(site):
+    default_queue = config.load_defaults()["dsub"]["queue"]
+    JobStore().save_current_draft(spec())
+
+    async def edit_queue(new_queue, expected_queue):
+        app = Af3TuiApp()
+        async with app.run_test(size=(120, 45)) as pilot:
+            compose = app.screen
+            compose.action_preview()
+            await pilot.pause()
+            assert isinstance(app.screen, PreviewScreen)
+            assert app.screen.query_one("#af3_version", Select).value == "bh"
+            app.screen.query_one("#dsub_queue", Input).value = new_queue
+            assert await pilot.click("#btn_back")
+            await pilot.pause()
+            assert app.screen is compose
+            compose.action_preview()
+            await pilot.pause()
+            assert app.screen.query_one("#dsub_queue", Input).value == expected_queue
+
+    asyncio.run(edit_queue("  custom_queue  ", "custom_queue"))
+    assert Af3TuiApp().job.dsub.queue == "custom_queue"
+    asyncio.run(edit_queue("   ", "custom_queue"))
+    assert Af3TuiApp().job.dsub.queue == "custom_queue"
+    JobStore().save_current_draft(Af3TuiApp().job)
+    asyncio.run(edit_queue(default_queue, default_queue))
+    assert Af3TuiApp().job.dsub.queue == default_queue

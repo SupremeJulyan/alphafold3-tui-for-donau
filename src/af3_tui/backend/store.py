@@ -229,12 +229,15 @@ class JobStore:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def read_meta(self, job_dir: Path) -> Dict[str, Any]:
+    def read_meta(self, job_dir: Path, *, require_existing: bool = False) -> Dict[str, Any]:
         path = job_dir / "meta.json"
-        if not path.is_file():
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                meta = json.load(f)
+        except FileNotFoundError:
+            if require_existing:
+                raise
             return {"job_id": job_dir.name, "status": "unknown"}
-        with path.open("r", encoding="utf-8") as f:
-            meta = json.load(f)
         if not meta.get("dsub_job_id") and (meta.get("spec") or {}).get("af3_version") == "bh":
             job_id = parse_bh_job_id(meta.get("submit_output") or "")
             if job_id is not None:
@@ -248,8 +251,12 @@ class JobStore:
         *,
         dsub_job_id: Optional[str] = None,
         extra: Optional[Dict[str, Any]] = None,
+        require_existing: bool = False,
     ) -> Dict[str, Any]:
-        meta = self.read_meta(job_dir)
+        meta = self.read_meta(job_dir, require_existing=require_existing)
+        current_id = meta.get("dsub_job_id")
+        if require_existing and current_id and dsub_job_id and str(current_id) != dsub_job_id:
+            raise ValueError(f"Donau job ID changed for {job_dir.name}; refresh again")
         meta["status"] = status
         meta["updated_at"] = _utc_now()
         if dsub_job_id is not None:

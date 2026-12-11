@@ -767,11 +767,13 @@ def test_script_selected_in_preview_not_chemical_settings(tmp_path):
             await pilot.pause()
             preview = app.screen
             assert isinstance(preview, PreviewScreen)
-            assert not preview._apply_submission_fields()
-            preview.query_one('#af3_version', Select).value = 'bh'
+            version = preview.query_one('#af3_version', Select)
+            assert version.value == 'bh'
             assert preview._apply_submission_fields()
             assert preview.job.af3_version == 'bh'
             assert build_af3_dict(preview.job)['version'] == 4
+            version.value = 'hw'
+            assert not preview._apply_submission_fields()
     asyncio.run(check())
 
 
