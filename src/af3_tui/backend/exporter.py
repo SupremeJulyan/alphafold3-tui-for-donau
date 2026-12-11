@@ -57,7 +57,8 @@ def _ranked_sample_dirs(output_dir: Path) -> list[Path]:
 def _server_job_request(meta: dict[str, Any], job_name: str) -> dict[str, Any]:
     spec = meta.get("spec") or {}
     sequences = []
-    max_template_date = (spec.get("flag_overrides") or {}).get("max_template_date")
+    flags = meta.get("resolved_flags", spec.get("flag_overrides")) or {}
+    max_template_date = flags.get("max_template_date")
 
     for entity in spec.get("entities") or []:
         entity_type = str(entity.get("entity_type") or "")

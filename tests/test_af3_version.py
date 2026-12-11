@@ -307,7 +307,7 @@ def test_migration_keeps_only_user_overrides(tmp_path, monkeypatch, customized):
         store = JobStore(root=tmp_path / "jobs")
         spec = JobSpec(entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")])
         submitted = store.materialize(spec)
-        submitted_flags = store.read_meta(submitted)["spec"]["flag_overrides"]
+        submitted_flags = store.read_meta(submitted)["resolved_flags"]
 
         project_registry = source / "run_alphafold_flags.yaml"
         bundled = config.load_yaml(project_registry)

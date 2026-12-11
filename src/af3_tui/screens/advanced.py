@@ -21,7 +21,7 @@ from textual.widgets import (
 
 from af3_tui.backend.config import (
     DATABASE_DIRECTORY_FLAGS, DatabaseDirectoryError, load_defaults, save_user_settings,
-    split_database_directory_overrides, system_database_directories, user_database_directory_overrides,
+    load_user_settings, user_database_directory_overrides,
 )
 from af3_tui.i18n import tr
 from af3_tui.backend.flags import FlagDef, FlagRegistry
@@ -56,7 +56,8 @@ class AdvancedScreen(Screen):
         self.registry = FlagRegistry.from_config()
         self._database_overrides = {
             **user_database_directory_overrides(),
-            **split_database_directory_overrides(job.flag_overrides, system_database_directories()),
+            **{name: job.flag_overrides[name] for name in DATABASE_DIRECTORY_FLAGS
+               if name in job.flag_overrides},
         }
         self._path_row_next: Dict[str, int] = {}
         pdb_flag = self.registry.defs.get("pdb_database_path")
@@ -84,7 +85,8 @@ class AdvancedScreen(Screen):
                 id="language",
             )
             yield Static(tr("Model directory"), classes="section")
-            yield PathAutocompleteInput(value=self.job.model_dir or "", id="model_dir")
+            user_model = (load_user_settings().get("flag_overrides") or {}).get("model_dir")
+            yield PathAutocompleteInput(value=self.job.model_dir or user_model or "", id="model_dir")
 
             yield Static(tr("Donau allocation"), classes="section")
             with Vertical(id="dsub_fields"):
@@ -233,7 +235,8 @@ class AdvancedScreen(Screen):
             self.notify(tr("Could not save advanced settings: {error}", error=exc), severity="error")
             return
         self.job.jobs_root = None
-        self.job.model_dir = settings["model_dir"]
+        if "model_dir" in changes:
+            self.job.model_dir = settings["model_dir"]
         for name, value in settings["dsub"].items():
             setattr(self.job.dsub, name, value)
         for name, value in changes.get("flag_overrides", {}).items():

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from af3_tui.backend.config import load_defaults
+from af3_tui.backend.config import load_defaults, system_database_directories
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import write_af3_json
 from af3_tui.backend.models import JobSpec, validate_job_name
@@ -42,6 +42,36 @@ def parse_bh_job_id(output: str) -> Optional[str]:
     return None
 
 
+def editable_job_spec(meta: Dict[str, Any]) -> JobSpec:
+    """Restore editing intent, never a materialized job's resolved defaults."""
+    raw = dict(meta["spec"])
+    if "explicit_model_dir" in meta:
+        raw["model_dir"] = meta["explicit_model_dir"]
+    elif raw.get("model_dir") == load_defaults().get("model_dir"):
+        raw["model_dir"] = None
+    if meta.get("settings_version") != 2:
+        flags = dict(raw.get("flag_overrides") or {})
+        current = FlagRegistry.from_config().resolve_defaults()
+        directories = system_database_directories()
+        # Legacy metadata lacks provenance. Recognize known bundled defaults,
+        # retaining arbitrary custom directories and non-default option values.
+        historical_shards = set()
+        for value in directories.get("shards_db_dir", []):
+            path = Path(value)
+            if path.name in {"public_databases_shards_64", "public_databases_shards_72"}:
+                historical_shards.update(str(path.with_name(f"public_databases_shards_{count}"))
+                                         for count in (64, 72))
+        for name, value in list(flags.items()):
+            old_bundled_shards = (
+                name == "shards_db_dir" and isinstance(value, list) and bool(value)
+                and all(path in historical_shards for path in value)
+            )
+            if (name in current and value == current[name]) or old_bundled_shards:
+                flags.pop(name)
+        raw["flag_overrides"] = flags
+    return JobSpec.model_validate(raw)
+
+
 class JobStore:
     def __init__(self, root: Optional[Path] = None) -> None:
         configured_root = root or default_jobs_root()
@@ -71,6 +101,7 @@ class JobStore:
     ) -> Path:
         """Write input JSON, job_run.sh, and meta.json under job_dir."""
         validate_job_name(spec.name)
+        input_spec = spec
         registry = FlagRegistry.from_config()
         flags = registry.resolve_defaults(spec.flag_overrides)
         for name in ("json_path", "output_dir", "model_dir", "run_data_pipeline", "run_inference"):
@@ -104,7 +135,11 @@ class JobStore:
             "created_at": _utc_now(),
             "status": "prepared",
             "dsub_job_id": None,
-            "spec": spec.model_dump(mode="json"),
+            "spec": input_spec.model_dump(mode="json"),
+            "settings_version": 2,
+            "resolved_flags": flags,
+            "resolved_model_dir": spec.model_dir,
+            "explicit_model_dir": input_spec.model_dir,
             "paths": {
                 "job_dir": str(job_dir),
                 "json": str(json_path),
@@ -130,9 +165,11 @@ class JobStore:
                 "job_id": job_id,
                 "name": spec.name,
                 "created_at": _utc_now(),
+                "explicit_model_dir": spec.model_dir,
                 "status": "saved_draft",
                 "dsub_job_id": None,
                 "spec": spec.model_dump(mode="json"),
+                "settings_version": 2,
                 "paths": {},
             },
         )
@@ -152,6 +189,7 @@ class JobStore:
             job_dir,
             {
                 "job_id": "current_draft",
+                "explicit_model_dir": spec.model_dir,
                 "name": spec.name,
                 "created_at": previous.get("created_at", _utc_now()),
                 "updated_at": _utc_now(),
@@ -159,6 +197,7 @@ class JobStore:
                 "dsub_job_id": None,
                 "hidden_from_history": True,
                 "spec": spec.model_dump(mode="json"),
+                "settings_version": 2,
                 "paths": {},
             },
         )
@@ -175,7 +214,7 @@ class JobStore:
             raw_spec = meta.get("spec")
             if meta.get("status") != "saved_draft" or not isinstance(raw_spec, dict):
                 return None
-            return JobSpec.model_validate(raw_spec)
+            return editable_job_spec(meta)
         except (OSError, TypeError, ValueError):
             return None
 

@@ -20,7 +20,7 @@ from af3_tui.backend.dsub import DsubSubmitter
 from af3_tui.backend.exporter import export_job_archive, export_output_directory
 from af3_tui.backend.json_builder import import_any_json
 from af3_tui.backend.models import EntitySpec, EntityType, JobSpec, job_name_error
-from af3_tui.backend.store import JobStore
+from af3_tui.backend.store import JobStore, editable_job_spec
 from af3_tui.backend.timing import TIMING_LINE
 from af3_tui.i18n import tr
 
@@ -1049,7 +1049,7 @@ class HistoryScreen(Screen):
         self.notify(tr("Removed {job_label} from history. Files were kept.", job_label=job_label))
 
     def _clone_spec(self, meta: dict) -> JobSpec:
-        cloned = JobSpec.model_validate(meta["spec"])
+        cloned = editable_job_spec(meta)
         if (
             self._category(str(meta.get("status", ""))) == "completed"
             and cloned.inferred_run_data_pipeline
