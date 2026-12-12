@@ -1,9 +1,3 @@
-af3_exec: run_alphafold
-
-module:
-  use: /work_ssd/software/modulefile/modules
-  load: AlphaFold3/1.0
-
 dsub:
   name: af3
   queue: q_app_cache

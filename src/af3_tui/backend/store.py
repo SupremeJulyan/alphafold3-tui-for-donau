@@ -13,7 +13,7 @@ from af3_tui.backend.config import load_defaults, system_database_directories
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.json_builder import write_af3_json
 from af3_tui.backend.models import JobSpec, validate_job_name
-from af3_tui.backend.script import write_job_run_sh
+from af3_tui.backend.script import resolve_model_dir, write_job_run_sh
 from af3_tui.paths import default_jobs_root, project_root
 
 
@@ -108,7 +108,7 @@ class JobStore:
             if name not in spec.flag_overrides:
                 flags.pop(name, None)
         spec = spec.model_copy(update={
-            "model_dir": spec.model_dir or load_defaults().get("model_dir"),
+            "model_dir": resolve_model_dir(spec),
             "flag_overrides": flags,
         })
         job_dir = job_dir or self.create_job_dir(spec)
@@ -116,6 +116,13 @@ class JobStore:
         json_rel = f"./input/{json_name}"
         json_path = job_dir / "input" / json_name
         write_af3_json(spec, json_path, target_script=spec.af3_version, preparation=not spec.run_inference)
+        if spec.uses_bh_launcher and spec.inferred_run_data_pipeline:
+            # The shared search parser accepts HW input. Keep the original BH JSON for history.
+            search_json = job_dir / "input" / "search" / json_name
+            seeds = json.loads(json_path.read_text(encoding="utf-8"))["modelSeeds"]
+            search_spec = spec.model_copy(update={"model_seeds": seeds})
+            write_af3_json(search_spec, search_json, preparation=True)
+            json_rel = "./input/search/" + json_name
 
         output_path = Path(spec.output_dir).expanduser().resolve() if spec.output_dir else job_dir / "output"
         output_path.mkdir(parents=True, exist_ok=True)
@@ -134,6 +141,7 @@ class JobStore:
             "name": spec.name,
             "created_at": _utc_now(),
             "status": "prepared",
+            "submission_method": "dsub",
             "dsub_job_id": None,
             "spec": input_spec.model_dump(mode="json"),
             "settings_version": 2,

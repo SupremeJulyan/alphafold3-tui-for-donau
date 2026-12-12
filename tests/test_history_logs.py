@@ -27,6 +27,24 @@ def test_bh_history_reads_launcher_stdout(tmp_path, monkeypatch):
     )
 
 
+def test_bh_dsub_history_reads_configured_stdout(tmp_path):
+    from af3_tui.backend.models import EntitySpec, EntityType
+
+    spec = JobSpec(
+        af3_version="bh", jobs_root=str(tmp_path),
+        entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")],
+    )
+    spec.dsub.stdout = "inference_%J.log"
+    screen = HistoryScreen(spec)
+    directory = screen.store.materialize(spec)
+    screen.store.update_status(directory, "running", dsub_job_id="67890")
+    meta = screen.store.list_jobs(summary_only=True)[0]
+    log = directory / "inference_67890.log"
+    assert screen._stdout_path(meta) == log
+    log.write_text("BH inference running\n", encoding="utf-8")
+    assert "BH inference running" in screen._log_text(meta, "in_progress")
+
+
 def test_clone_reuses_completed_af3_data(tmp_path):
     from af3_tui.backend.json_builder import write_af3_json
     from af3_tui.backend.models import EntitySpec, EntityType
@@ -451,6 +469,7 @@ def test_bh_search_reads_hidden_preparation_stdout(tmp_path, monkeypatch):
             "spec": {"af3_version": "bh", "run_inference": True},
         }
         assert screen._stdout_path(meta) == log
+        assert screen._stdout_path({**meta, "submission_method": "dsub"}) == log
         assert "MSA search running" in screen._log_text(meta, "in_progress")
         meta["dsub_job_id"] = "67890"
         assert screen._stdout_path(meta) == tmp_path / "jobs" / "lx-run" / "67890" / "stdout.log"

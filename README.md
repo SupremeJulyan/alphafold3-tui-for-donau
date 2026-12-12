@@ -30,7 +30,8 @@ Submitted jobs record the resolved flags and model directory in `meta.json`.
 
 - `src/af3_tui/` — Textual app + backend
 - `config/` — app defaults, site settings, flag registry, and data tables
-- `templates/job_run.sh.j2` — dsub script template
+- `templates/hw_version/job_run.sh.j2` — HW and shared preprocessing jobs
+- `templates/bh_version/job_run.sh.j2` — BH inference jobs
 - `jobs/` — submitted job working directories
 
 ## Command-line submission
@@ -52,5 +53,9 @@ Use --output DIR to write results to a specific directory (created if missing).
 Relative output paths are resolved from the current working directory; omitted
 --output keeps results in the job directory's output/ subdirectory.
 For example: af3-tui submit --json input.json --queue YOUR_QUEUE --output ./results
-BH preprocessing and inference submission continue in a background workflow.
-Interrupting the CLI does not cancel scheduler jobs already submitted.
+Both versions submit `dsub --script job_run.sh` from the job directory.
+Both templates run search when needed and pass its JSON to inference in the same job.
+The final timing line reports each stage and their combined duration.
+
+Build the BH executable with `python3 templates/bh_version/build.py` on the target cluster.
+It embeds the release Python runtime and uses the 16r preset in the current Donau allocation.

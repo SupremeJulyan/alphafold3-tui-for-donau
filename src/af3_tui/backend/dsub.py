@@ -17,7 +17,7 @@ from typing import Any, Optional
 from af3_tui.backend.chemistry import validate_execution_compatibility
 from af3_tui.backend.config import load_defaults
 from af3_tui.backend.models import EntityType, JobSpec, job_name_error
-from af3_tui.backend.store import JobStore, parse_bh_job_id
+from af3_tui.backend.store import JobStore
 from af3_tui.backend.timing import format_timing
 
 
@@ -173,20 +173,8 @@ class DsubSubmitter:
         store = self.store
         if not self._store_explicit and spec.jobs_root:
             store = JobStore(root=Path(spec.jobs_root).expanduser())
-        preparation_dir = None
-        prepared_input = None
-        if spec.uses_bh_launcher and spec.inferred_run_data_pipeline:
-            preparation = spec.model_copy(update={"run_inference": False, "output_dir": None})
-            preparation_dir = store.create_job_dir(preparation)
-            prepared_input = preparation_dir.resolve() / "output" / f"{spec.name}.json"
-            store.materialize(preparation, job_dir=preparation_dir, prepared_output=prepared_input)
-            job_dir = store.materialize(spec, job_dir=job_dir, inference_input=prepared_input)
-        else:
-            job_dir = store.materialize(spec, job_dir=job_dir)
-
+        job_dir = store.materialize(spec, job_dir=job_dir)
         if dry_run:
-            if preparation_dir is not None:
-                store.update_status(preparation_dir, "prepared", extra={"dry_run": True})
             store.update_status(job_dir, "prepared", extra={"dry_run": True})
             return SubmitResult(
                 ok=True,
@@ -196,10 +184,7 @@ class DsubSubmitter:
                 dry_run=True,
             )
 
-        if preparation_dir is not None and prepared_input is not None:
-            return self._start_workflow(store, job_dir, preparation_dir, prepared_input)
-
-        return self._submit_materialized(store, job_dir, uses_bh_launcher=spec.uses_bh_launcher)
+        return self._submit_materialized(store, job_dir)
 
     def _start_workflow(
         self, store: JobStore, job_dir: Path, preparation_dir: Path, prepared_input: Path
@@ -247,7 +232,7 @@ class DsubSubmitter:
                 raise RuntimeError(f"Preprocessing job {dependency} ended in state {state}")
             if not prepared_input.is_file():
                 raise RuntimeError(f"Preprocessing output is missing: {prepared_input}")
-            result = self._submit_materialized(store, job_dir, uses_bh_launcher=True)
+            result = self._submit_materialized(store, job_dir)
             if not result.ok or result.dsub_job_id is None:
                 raise RuntimeError(f"Could not submit inference or obtain its job ID: {result.message}")
         except Exception as exc:
@@ -299,14 +284,8 @@ class DsubSubmitter:
                     return info
             time.sleep(interval)
 
-    def _submit_materialized(
-        self,
-        store: JobStore,
-        job_dir: Path,
-        *,
-        uses_bh_launcher: bool = False,
-    ) -> SubmitResult:
-        binary = "bash" if uses_bh_launcher else self.dsub_bin
+    def _submit_materialized(self, store: JobStore, job_dir: Path) -> SubmitResult:
+        binary = self.dsub_bin
         if not Path(binary).is_file() and shutil.which(binary) is None:
             error = f"Submission binary not found: {binary}"
             store.update_status(
@@ -321,10 +300,7 @@ class DsubSubmitter:
                 message=error,
             )
 
-        command = [binary]
-        if not uses_bh_launcher:
-            command.append("--script")
-        command.append("job_run.sh")
+        command = [binary, "--script", "job_run.sh"]
         try:
             proc = subprocess.run(
                 command,
@@ -343,9 +319,7 @@ class DsubSubmitter:
             )
 
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        dsub_id = parse_bh_job_id(proc.stdout or "") if uses_bh_launcher else None
-        if dsub_id is None:
-            dsub_id = _parse_dsub_job_id(combined)
+        dsub_id = _parse_dsub_job_id(combined)
         if proc.returncode != 0:
             store.update_status(
                 job_dir,

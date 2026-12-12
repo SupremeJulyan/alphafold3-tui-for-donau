@@ -27,14 +27,15 @@ def test_hw_job_prints_one_timing_summary(tmp_path, monkeypatch, search_exit, in
     inference = tmp_path / "fake inference"
     inference.write_text(f"#!/bin/bash\nprintf 'inference stub\\n'\nexit {inference_exit or 0}\n")
     inference.chmod(0o755)
-    defaults = script.load_defaults()
-    monkeypatch.setattr(script, "load_defaults", lambda: {**defaults, "af3_exec": str(inference)})
     entity = EntitySpec(entity_type=EntityType.PROTEIN, sequence="ACDE")
     if not search_ran:
         entity.unpaired_msa = entity.paired_msa = ""
         entity.templates = []
     spec = JobSpec(entities=[entity], run_inference=inference_exit is not None)
     rendered = script.render_job_run_sh(spec)
+    rendered, count = re.subn(r'run_stage inference "[^"]+/resources/bin/run_alphafold"',
+                              f'run_stage inference "{inference}"', rendered)
+    assert count == 1
     assert "{{" not in rendered
     # Run the real rendered shell control flow, replacing only external cluster programs.
     proc = subprocess.run(

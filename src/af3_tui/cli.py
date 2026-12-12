@@ -58,10 +58,11 @@ def main(argv=None):
             formatter_class=argparse.RawDescriptionHelpFormatter,
             epilog=(
                 "Directory defaults:\n"
-                "  model:    <project>/resources/model\n"
+                "  HW model: <project>/resources/model\n"
+                "  BH model: release default (model.safetensors)\n"
                 "  database: <project>/resources/public_databases\n"
                 "  shards:   <project>/resources/public_databases_shards_64\n"
-                "These are the shipped defaults in config/run_alphafold_flags.yaml.\n"
+                "HW and database defaults come from config/run_alphafold_flags.yaml.\n"
                 "Saved user flag overrides in ~/.af3_tui/config/overrides.yaml take\n"
                 "precedence over system values; explicit CLI paths override both.\n"
                 "Queue must always be supplied explicitly, including for dry runs.\n\n"

@@ -17,8 +17,8 @@ def test_job_version_round_trip():
 
 def test_job_template_matches_version(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(script, "templates_dir", lambda: tmp_path)
-    for version, filename in (("hw", "job_run.sh.j2"), ("bh", "local_run.sh.j2")):
-        template = tmp_path / f"{version}_version" / filename
+    for version in ("hw", "bh"):
+        template = tmp_path / f"{version}_version" / "job_run.sh.j2"
         with pytest.raises(FileNotFoundError, match=f"AF3 execution script {version}"):
             script.job_template_path(JobSpec(af3_version=version))
         template.parent.mkdir()
@@ -27,14 +27,10 @@ def test_job_template_matches_version(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("version", "run_inference", "expected"),
-    [
-        ("hw", True, ["dsub", "--script", "job_run.sh"]),
-        ("bh", True, ["bash", "job_run.sh"]),
-        ("bh", False, ["dsub", "--script", "job_run.sh"]),
-    ],
+    ("version", "run_inference"),
+    [("hw", True), ("bh", True), ("bh", False)],
 )
-def test_submit_uses_version_entry_point(version, run_inference, expected, tmp_path, monkeypatch):
+def test_submit_uses_configured_dsub(version, run_inference, tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from af3_tui.backend import dsub
@@ -45,18 +41,13 @@ def test_submit_uses_version_entry_point(version, run_inference, expected, tmp_p
         update_status=lambda *args, **kwargs: None,
     )
     submitter = dsub.DsubSubmitter(store)
-    submitter.dsub_bin = "dsub"
+    submitter.dsub_bin = "/site/bin/dsub"
     monkeypatch.setattr(dsub.shutil, "which", lambda binary: binary)
 
     def run(command, **kwargs):
-        assert command == expected
+        assert command == ["/site/bin/dsub", "--script", "job_run.sh"]
         assert kwargs["cwd"] == str(tmp_path)
-        stdout = (
-            '{"job_id": "12345", "directory": "/jobs/12345", "queue": "test"}\n'
-            if expected[0] == "bash"
-            else "Submit job <12345> successfully"
-        )
-        return SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+        return SimpleNamespace(stdout="Submit job <12345> successfully", stderr="", returncode=0)
 
     monkeypatch.setattr(dsub.subprocess, "run", run)
     spec = JobSpec(
@@ -92,20 +83,49 @@ def test_bh_history_recovers_missing_job_id(tmp_path):
     assert store.list_jobs()[0]["dsub_job_id"] == "12345"
 
 
-def test_bh_template_quotes_submission_paths():
-    rendered = script.render_job_run_sh(
-        JobSpec(af3_version="bh"), json_path="./input/test job.json"
-    )
+def test_bh_template_uses_existing_allocation():
+    spec = JobSpec(af3_version="bh", model_dir="/custom model")
+    spec.dsub.name = "bh-test"
+    spec.dsub.queue = "test-queue"
+    spec.dsub.stdout = "stdout_%J.txt"
+    spec.dsub.stderr = "stderr_%J.txt"
+    rendered = script.render_job_run_sh(spec, json_path="./input/test job.json")
+    assert set(line for line in rendered.splitlines() if line.startswith("#DSUB")) == {
+        "#DSUB -n bh-test", "#DSUB -q test-queue", "#DSUB --mpi hmpi",
+        "#DSUB -nn 1", "#DSUB -rpn 1", "#DSUB -N 1", "#DSUB -x job",
+        "#DSUB -R cpu=592;mem=420G", "#DSUB -T 14400",
+        "#DSUB -o stdout_%J.txt", "#DSUB -e stderr_%J.txt",
+    }
+    assert 'source "$AF3_RELEASE/runtime/runtime-environment.sh"' in rendered
     command = shlex.split(next(
         line for line in rendered.replace("\\\n", " ").splitlines()
-        if line.startswith('exec bash ')
+        if "run_stage inference " in line
     ))
-    assert command[:2] == ["exec", "bash"]
-    assert command[2] == "$AF3_RELEASE/submit.sh"
-    assert command[command.index("-c") + 1].endswith("/configs/920f-lx-16r.toml")
-    assert "--input-json=./input/test job.json" in command
-    assert "--output=./output" in command
+    assert command[2].endswith("/resources/bin/run_alphafold_bh")
+    assert "--model_dir=/custom model" in command
+    assert "--run_data_pipeline=false" in command
+    assert "--json_path=./input/test job.json" in command
+    assert "--output_dir=./output" in command
     assert "{{" not in rendered
+
+
+def test_bh_model_default_and_user_override(tmp_path, monkeypatch):
+    from af3_tui.backend.models import EntitySpec, EntityType
+    from af3_tui.backend.store import JobStore
+
+    store = JobStore(root=tmp_path)
+    spec = JobSpec(
+        af3_version="bh", entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")]
+    )
+    monkeypatch.setattr(script, "load_user_settings", lambda: {})
+    job_dir = store.materialize(spec)
+    assert "--model_dir" not in (job_dir / "job_run.sh").read_text()
+
+    settings = {"flag_overrides": {"model_dir": "/user/weights"}}
+    monkeypatch.setattr(script, "load_user_settings", lambda: settings)
+    job_dir = store.materialize(spec)
+    assert "--model_dir=/user/weights" in (job_dir / "job_run.sh").read_text()
+    assert store.read_meta(job_dir)["resolved_model_dir"] == "/user/weights"
 
 
 @pytest.mark.parametrize("version", ["hw", "bh"])
@@ -136,7 +156,8 @@ def test_preparation_only_uses_shared_pipeline(version, sharded):
 
 
 @pytest.mark.parametrize("sharded", [True, False])
-def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypatch, sharded):
+@pytest.mark.parametrize("version", ["hw", "bh"])
+def test_single_job_with_preprocessing_and_inference(tmp_path, monkeypatch, sharded, version):
     from types import SimpleNamespace
 
     from af3_tui.backend import dsub
@@ -157,7 +178,7 @@ def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypat
 
     monkeypatch.setattr(dsub.subprocess, "run", run)
     spec = JobSpec(
-        name="single-job",
+        name="single-job", af3_version=version,
         use_sharded_search=sharded,
         entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")],
     )
@@ -167,95 +188,13 @@ def test_hw_submits_one_job_with_preprocessing_and_inference(tmp_path, monkeypat
     assert calls == [(["dsub", "--script", "job_run.sh"], result.job_dir)]
     assert len(store.list_jobs()) == 1
     rendered = (result.job_dir / "job_run.sh").read_text()
-    assert rendered.index("run_stage search") < rendered.index("run_stage inference run_alphafold")
+    assert rendered.index("run_stage search") < rendered.index("run_stage inference ")
     assert "time -p" not in rendered
     assert "--output local_af3_tmp/single-job.json" in rendered
     assert "--json_path=local_af3_tmp/single-job.json" in rendered
-    assert "--run_data_pipeline" not in rendered
-    assert ("#DSUB -x job" in rendered) is sharded
+    assert ("--run_data_pipeline=false" in rendered) == (version == "bh")
+    assert ("#DSUB -x job" in rendered) == (sharded or version == "bh")
     assert ("--shards-db-dir " in rendered) is sharded
-
-
-@pytest.mark.parametrize(
-    ("final_state", "write_output", "expected_ok"),
-    [("SUCCEEDED", True, True), ("FAILED", False, False), ("SUCCEEDED", False, False)],
-)
-def test_bh_waits_for_preprocessing(tmp_path, monkeypatch, final_state, write_output, expected_ok):
-    from types import SimpleNamespace
-
-    from af3_tui.backend import dsub
-    from af3_tui.backend.models import EntitySpec, EntityType
-    from af3_tui.backend.store import JobStore
-
-    store = JobStore(root=tmp_path)
-    submitter = dsub.DsubSubmitter(store)
-    submitter.dsub_bin = "dsub"
-    monkeypatch.setattr(dsub.shutil, "which", lambda binary: binary)
-    monkeypatch.setattr(dsub.time, "sleep", lambda seconds: None)
-    calls = []
-    statuses = iter(["PENDING", final_state])
-
-    def run(command, *, cwd, **kwargs):
-        calls.append((command, Path(cwd)))
-        if command[0] == "dsub":
-            return SimpleNamespace(stdout="Submit job <12341> successfully", stderr="", returncode=0)
-        assert command == ["bash", "job_run.sh"]
-        assert str(prepared_path()) in (Path(cwd) / "job_run.sh").read_text()
-        return SimpleNamespace(stdout='{"job_id": "12342"}', stderr="", returncode=0)
-
-    def prepared_path():
-        return calls[0][1] / "output" / "af3-job.json"
-
-    def query(job_id):
-        if job_id == "12342":
-            assert len(calls) == 2
-            return {"state": "SUCCEEDED", "wallclock_duration": 50}
-        assert job_id == "12341"
-        assert len(calls) == 1
-        state = next(statuses)
-        if state == final_state and write_output:
-            prepared_path().write_text("{}")
-        return {"state": state, "wallclock_duration": 10}
-
-    monkeypatch.setattr(dsub.subprocess, "run", run)
-    monkeypatch.setattr(submitter, "query_job_info", query)
-    spec = JobSpec(
-        af3_version="bh", entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")]
-    )
-    from af3_tui.backend import submission_worker
-
-    def start_workflow(store, job_dir, preparation_dir, prepared_input):
-        monkeypatch.setattr(submission_worker, "DsubSubmitter", lambda store: submitter)
-        monkeypatch.setattr(submission_worker.sys, "argv", [
-            "submission_worker", str(job_dir), str(preparation_dir), str(prepared_input),
-            submitter.dsub_bin, submitter.djob_bin,
-        ])
-        if expected_ok:
-            assert submission_worker.main() == 0
-        else:
-            with pytest.raises(RuntimeError, match="ended in state FAILED|output is missing"):
-                submission_worker.main()
-        return job_dir
-
-    monkeypatch.setattr(submitter, "_start_workflow", start_workflow)
-    job_dir = submitter.submit(spec)
-    assert calls[0][0] == ["dsub", "--script", "job_run.sh"]
-    actual = store.read_meta(job_dir)
-    assert actual["preparation_dsub_job_id"] == "12341"
-    preparation_dir = calls[0][1]
-    preparation_meta = store.read_meta(preparation_dir)
-    assert preparation_meta.pop("hidden_from_history") is True
-    store.write_meta(preparation_dir, preparation_meta)
-    assert [meta["job_id"] for meta in store.list_jobs()] == [job_dir.name]
-    assert len(store.list_jobs(include_hidden=True)) == 2
-    if expected_ok:
-        assert len(calls) == 2
-        assert actual["dsub_job_id"] == "12342"
-        assert actual["timing_summary"] == "AF3 timing: search=10s inference=50s total=60s status=success"
-    else:
-        assert len(calls) == 1
-        assert actual["status"] == "submit_failed"
-        assert actual["timing_summary"] == "AF3 timing: search=10s inference=- total=10s status=failed"
 
 
 @pytest.mark.parametrize("customized", [False, True])

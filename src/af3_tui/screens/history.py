@@ -545,15 +545,17 @@ class HistoryScreen(Screen):
             log_dir = Path(meta["bh_log_dir"]).resolve()
             path = (log_dir / "stdout.log").resolve()
             return path if log_dir.parent == log_root and path.parent == log_dir else None
-        if spec.get("af3_version") == "bh" and spec.get("run_inference", True):
-            preparation_id = meta.get("preparation_dsub_job_id")
-            if not dsub_job_id and preparation_id:
-                for candidate in self.store.list_jobs(include_hidden=True, summary_only=True):
-                    if (
-                        str(candidate.get("dsub_job_id")) == str(preparation_id)
-                        and (candidate.get("spec") or {}).get("run_inference") is False
-                    ):
-                        return self._stdout_path(candidate)
+        bh_inference = spec.get("af3_version") == "bh" and spec.get("run_inference", True)
+        preparation_id = meta.get("preparation_dsub_job_id")
+        if bh_inference and not dsub_job_id and preparation_id:
+            for candidate in self.store.list_jobs(include_hidden=True, summary_only=True):
+                if (
+                    str(candidate.get("dsub_job_id")) == str(preparation_id)
+                    and (candidate.get("spec") or {}).get("run_inference") is False
+                ):
+                    return self._stdout_path(candidate)
+        # Older BH jobs wrote stdout under the launcher's request directory.
+        if bh_inference and meta.get("submission_method") != "dsub":
             scheduler_id = str(dsub_job_id or "")
             if not re.fullmatch(r"[0-9]+", scheduler_id):
                 return None

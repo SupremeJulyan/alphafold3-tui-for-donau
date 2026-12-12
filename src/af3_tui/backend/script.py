@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from shlex import quote
 from typing import Any, Dict, List, Mapping, Optional
 
-from af3_tui.backend.config import load_defaults
+from af3_tui.backend.config import load_defaults, load_user_settings
 from af3_tui.backend.flags import FlagRegistry
 from af3_tui.backend.models import JobSpec
 from af3_tui.paths import templates_dir
@@ -61,6 +60,8 @@ def build_cli_args(
     # CPU-only mode is enforced here so stale user/job settings cannot disable it.
     values.pop("gpu_device", None)
     values.pop("flash_attention_implementation", None)
+    values["json_path"] = json_path
+    values["output_dir"] = output_dir
     values["cpu_device"] = "localhost:0"
     values["use_cpu"] = True
     values.pop("run_data_pipeline", None)
@@ -69,13 +70,19 @@ def build_cli_args(
 
 
 def job_template_path(spec: JobSpec) -> Path:
-    relative_path = (
-        "bh_version/local_run.sh.j2" if spec.uses_bh_launcher else "hw_version/job_run.sh.j2"
-    )
-    path = templates_dir() / relative_path
+    version_dir = "bh_version" if spec.uses_bh_launcher else "hw_version"
+    path = templates_dir() / version_dir / "job_run.sh.j2"
     if not path.is_file():
         raise FileNotFoundError(f"AF3 execution script {spec.af3_version} template missing: {path}")
     return path
+
+
+def resolve_model_dir(spec: JobSpec) -> Optional[str]:
+    if spec.uses_bh_launcher:
+        # Omit --model-dir by default so the release selects its own safetensors.
+        overrides = load_user_settings().get("flag_overrides") or {}
+        return spec.model_dir or spec.flag_overrides.get("model_dir") or overrides.get("model_dir")
+    return spec.model_dir or load_defaults().get("model_dir")
 
 
 def render_job_run_sh(
@@ -89,51 +96,19 @@ def render_job_run_sh(
 ) -> str:
     output_dir = spec.output_dir or output_dir
     template_path = job_template_path(spec)
-    if spec.uses_bh_launcher:
-        flags = (registry or FlagRegistry.from_config()).resolve_defaults(spec.flag_overrides)
-        databases = flags.get("db_dir") or []
-        if isinstance(databases, str):
-            databases = [databases]
-        database = flags.get("pdb_database_path") or (databases[0] if databases else "")
-        return _render_simple(
-            template_path.read_text(encoding="utf-8"),
-            {
-                "dsub_queue": quote(spec.dsub.queue),
-                "model_override": (
-                    "export AF3_MODEL_DIR=" + quote(spec.model_dir) + "\n"
-                    if spec.model_dir else ""
-                ),
-                "inference_model_dir": quote(str(spec.model_dir or flags.get("model_dir") or "")),
-                "inference_pdb_database_path": quote(str(database)),
-                "inference_use_cpu": "true",
-                "inference_run_data_pipeline": "true",
-                "inference_run_inference": str(spec.run_inference).lower(),
-                "inference_save_embeddings": str(bool(flags.get("save_embeddings", False))).lower(),
-                **{
-                    "inference_" + name: (
-                        "--set " + quote("model." + name + "=" + json.dumps(flags[name]))
-                        if flags.get(name) not in (None, "") else ""
-                    )
-                    for name in ("num_diffusion_samples", "jackhmmer_n_cpu", "nhmmer_n_cpu")
-                },
-                "inference_max_template_date": quote('model.max_template_date="' + str(flags.get("max_template_date") or "2021-09-30") + '"'),
-                "inference_json_path": quote(json_path),
-                "inference_output_dir": quote(output_dir),
-            },
-        )
-
-    defaults = load_defaults()
-    model_dir = spec.model_dir or defaults.get("model_dir", "")
-    af3_exec = defaults.get("af3_exec") or f"{model_dir}/run_alphafold"
-    module = defaults.get("module") or {}
     dsub = spec.dsub
-
+    directives = {
+        "dsub_name": dsub.name,
+        "dsub_queue": dsub.queue,
+        "dsub_stdout": dsub.stdout,
+        "dsub_stderr": dsub.stderr,
+    }
+    if any("\n" in value or "\r" in value for value in directives.values()):
+        raise ValueError("Donau directives must be single-line values")
+    model_dir = resolve_model_dir(spec) or ""
     needs_preparation = not spec.run_inference or spec.inferred_run_data_pipeline
     sharded = needs_preparation and spec.use_sharded_search and spec.can_use_sharded_search
-    commands = []
     pipeline_args = []
-    search_arguments = ""
-    inference_arguments = ""
     inference_cli_args = []
     inference_input = json_path
     if needs_preparation:
@@ -176,12 +151,6 @@ def render_job_run_sh(
             name, _, value = arg.partition("=")
             if name in pipeline_flags:
                 pipeline_args.extend([pipeline_flags[name], value])
-        search_arguments = " ".join(quote(part) for part in pipeline_args)
-        commands.append(
-            'run_stage search env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" '
-            '"${AF3_PYTHON_PREFIX}/bin/python" '
-            + " ".join(quote(part) for part in pipeline_args)
-        )
 
     if spec.run_inference:
         cli_args = build_cli_args(
@@ -192,11 +161,8 @@ def render_job_run_sh(
             registry=registry,
         )
         inference_cli_args = cli_args
-        inference_arguments = " ".join(quote(arg) for arg in cli_args)
-        commands.append(" ".join(["run_stage inference", quote(af3_exec), *(quote(arg) for arg in cli_args)]))
 
     ctx: Dict[str, Any] = {
-        "commands": "\n".join(commands),
         "search_enabled": "true" if needs_preparation else "false",
         "inference_enabled": "true" if spec.run_inference else "false",
         "search_json_path": quote(json_path),
@@ -219,7 +185,6 @@ def render_job_run_sh(
                 ("search_nhmmer_n_cpu", "--nhmmer-cpus"),
             )
         },
-        "af3_exec": quote(af3_exec),
         **{
             "inference_" + name: " ".join(
                 quote(arg) for arg in inference_cli_args
@@ -227,17 +192,16 @@ def render_job_run_sh(
             )
             for name in (registry or FlagRegistry.from_config()).defs
         },
-        "dsub_name": dsub.name,
-        "dsub_queue": dsub.queue,
+        **directives,
         "dsub_nprocs": 576 if sharded else dsub.nprocs,
         "dsub_nnodes": 1 if sharded else dsub.nnodes,
         "dsub_exclusive": "#DSUB -x job\n" if sharded else "",
-        "dsub_stdout": dsub.stdout,
-        "dsub_stderr": dsub.stderr,
         "output_dir": quote(output_dir),
-        "module_use": module.get("use", ""),
-        "module_load": module.get("load", ""),
     }
+
+    if spec.uses_bh_launcher:
+        ctx["inference_run_data_pipeline"] = "--run_data_pipeline=false"
+        ctx["inference_run_inference"] = "--run_inference=true"
 
     template = template_path.read_text(encoding="utf-8")
     return _render_simple(template, ctx)

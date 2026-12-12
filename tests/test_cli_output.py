@@ -37,10 +37,6 @@ def test_submit_output_directory(tmp_path, monkeypatch, capsys, version, custom)
     assert meta["spec"]["output_dir"] == (str(expected) if custom else None)
     script = (job_dir / "job_run.sh").read_text()
     assert quote(str(expected) if custom else "./output") in script
-    if version == "bh":
-        preparation = [store.read_meta(path) for path in store.root.iterdir()
-                       if path != job_dir]
-        assert len(preparation) == 1
-        assert preparation[0]["hidden_from_history"]
-        assert preparation[0]["spec"]["output_dir"] is None
-        assert Path(preparation[0]["paths"]["output"]).parent != expected
+    assert list(store.root.iterdir()) == [job_dir]
+    assert "run_stage search " in script
+    assert "--json_path=local_af3_tmp/output_test.json" in script

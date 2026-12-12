@@ -1,0 +1,100 @@
+#!/bin/bash
+#DSUB -n {{ dsub_name }}
+#DSUB -q {{ dsub_queue }}
+#DSUB --mpi hmpi
+#DSUB -nn 1
+#DSUB -rpn 1
+#DSUB -N 1
+#DSUB -R cpu=592;mem=420G
+#DSUB -T 14400
+#DSUB -x job
+#DSUB -o {{ dsub_stdout }}
+#DSUB -e {{ dsub_stderr }}
+
+set -e
+
+stage_started=0
+active_stage=
+search_time=-
+inference_time=-
+total_time=0
+
+finish_stage() {
+    [[ -n $active_stage ]] || return 0
+    local elapsed=$((SECONDS - stage_started))
+    case "$active_stage" in
+        search) search_time="${elapsed}s" ;;
+        inference) inference_time="${elapsed}s" ;;
+    esac
+    total_time=$((total_time + elapsed))
+    active_stage=
+}
+
+run_stage() {
+    active_stage=$1
+    shift
+    stage_started=$SECONDS
+    "$@"
+    finish_stage
+}
+
+report_timing() {
+    local exit_code=$1 outcome=success
+    if (( exit_code != 0 )); then outcome=failed; fi
+    finish_stage
+    printf "AF3 timing: search=%s inference=%s total=%ss status=%s\n" \
+        "$search_time" "$inference_time" "$total_time" "$outcome"
+    exit "$exit_code"
+}
+trap "report_timing \$?" EXIT
+
+export AF3_TUI_ROOT=/home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau
+OUTPUT_DIR={{ output_dir }}
+
+mkdir -p "${OUTPUT_DIR}"
+ulimit -s unlimited || true
+ulimit -l unlimited || true
+
+{
+if {{ search_enabled }}; then
+    module use /work_ssd/software/modulefile/modules
+    module load AlphaFold3/1.0
+    run_stage search env PYTHONPATH="${AF3_PYTHON_PREFIX%/*}/src/af3_repo/src" \
+        "${AF3_PYTHON_PREFIX}/bin/python" "${AF3_TUI_ROOT:?AF3_TUI_ROOT must be set}/templates/run_data_pipline_from_shards.py" \
+        --input {{ search_json_path }} \
+        --output {{ search_output_dir }} \
+        {{ search_cpus }} \
+        {{ search_db_dir }} \
+        {{ search_shards_db_dir }} \
+        {{ search_pdb_database_path }} \
+        {{ search_max_template_date }} \
+        {{ search_jackhmmer_n_cpu }} \
+        {{ search_nhmmer_n_cpu }}
+fi
+if {{ inference_enabled }}; then
+    # The 16r preset launches 16 local ranks in one replica (36 compute + 1 comm CPU each).
+    AF3_RELEASE=/work_ssd/software/soft/app/vbaseapp/af3/1.0_eap261211
+    job_id="${CCS_JOB_ID:?Missing Donau job ID}"
+    alloc_file="${CCS_ALLOC_FILE:?Missing Donau allocation file}"
+    replicas="${CCS_TASK_REPLICA:?Missing Donau replica count}"
+
+    # The scheduler profile sourced by the runtime can reset the job environment.
+    source "$AF3_RELEASE/runtime/runtime-environment.sh" || exit $?
+    export CCS_JOB_ID="$job_id" CCS_ALLOC_FILE="$alloc_file" CCS_TASK_REPLICA="$replicas"
+    export AF3_LX_CACHE_ROOT="${AF3_LX_CACHE_ROOT:-$PWD/cache}"
+    set -euo pipefail
+    run_stage inference "/home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/bin/run_alphafold_bh" \
+        {{ inference_model_dir }} \
+        {{ inference_json_path }} \
+        {{ inference_output_dir }} \
+        {{ inference_pdb_database_path }} \
+        {{ inference_use_cpu }} \
+        {{ inference_run_data_pipeline }} \
+        {{ inference_run_inference }} \
+        {{ inference_max_template_date }} \
+        {{ inference_num_diffusion_samples }} \
+        {{ inference_jackhmmer_n_cpu }} \
+        {{ inference_nhmmer_n_cpu }} \
+        {{ inference_save_embeddings }}
+fi
+} 2>&1

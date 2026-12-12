@@ -45,8 +45,8 @@ trap "report_timing \$?" EXIT
 
 OUTPUT_DIR={{ output_dir }}
 
-module use {{ module_use }}
-module load {{ module_load }}
+module use /work_ssd/software/modulefile/modules
+module load AlphaFold3/1.0
 
 mkdir -p "${OUTPUT_DIR}"
 ulimit -s unlimited || true
@@ -67,7 +67,7 @@ if {{ search_enabled }}; then
         {{ search_nhmmer_n_cpu }}
 fi
 if {{ inference_enabled }}; then
-    run_stage inference {{ af3_exec }} \
+    run_stage inference "/home/share/shenchao_common/zhuyuan_share/projects/alphafold3-tui-for-donau/resources/bin/run_alphafold" \
         {{ inference_model_dir }} \
         {{ inference_json_path }} \
         {{ inference_output_dir }} \

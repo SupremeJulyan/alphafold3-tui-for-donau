@@ -1,103 +1,48 @@
-import json
 import os
 from pathlib import Path
 import subprocess
-import sys
-import time
 
 import pytest
 
 
-@pytest.mark.parametrize(
-    ("inference_state", "expected_status", "outcome"),
-    [("SUCCEEDED", "completed", "success"), ("FAILED", "failed", "failed")],
-)
-def test_workflow_continues_after_submitting_process_exits(
-    tmp_path, inference_state, expected_status, outcome
-):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    commands = {
-        "dsub": """
-from pathlib import Path
-Path("output/af3-job.json").write_text("{}")
-print("Submit job <12341> successfully")
-""",
-        "djob": """
-import json
-import os
-import sys
-from pathlib import Path
-import time
-for _ in range(120):
-    if Path(os.environ["SUBMITTER_EXITED"]).exists():
-        job_id = sys.argv[-1]
-        if job_id == "12341":
-            job = {"state": "SUCCEEDED", "jobWallclockDuration": 12}
-        else:
-            assert job_id == "12342"
-            job = {"state": os.environ["INFERENCE_STATE"], "jobWallclockDuration": 45}
-        print(json.dumps({"data": {"successData": [job]}}))
-        break
-    time.sleep(0.05)
-else:
-    raise SystemExit("The submitting process did not exit")
-""",
-        "bash": """
-import json
-import os
-from pathlib import Path
-assert Path(os.environ["SUBMITTER_EXITED"]).exists()
-print(json.dumps({"job_id": "12342"}))
-""",
-    }
-    for name, code in commands.items():
-        command = bin_dir / name
-        command.write_text(f"#!{sys.executable}\n" + code)
-        command.chmod(0o755)
+@pytest.mark.parametrize("version", ["hw", "bh"])
+@pytest.mark.parametrize("failure", ["", "search", "inference"])
+def test_stage_timing(tmp_path, version, failure):
+    from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
+    from af3_tui.backend.script import render_job_run_sh
 
-    jobs = tmp_path / "jobs"
-    submitter_exited = tmp_path / "submitter-exited"
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join(sys.path),
-        "PATH": os.pathsep.join([str(bin_dir), os.environ["PATH"]]),
-        "SUBMITTER_EXITED": str(submitter_exited),
-        "INFERENCE_STATE": inference_state,
-    }
+    spec = JobSpec(af3_version=version, entities=[
+        EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")
+    ])
+    script = render_job_run_sh(spec)
+    assert "{{" not in script
+    assert "--cpus 576" in script and "--shards-db-dir" in script
+    script = script.replace('source "$AF3_RELEASE/runtime/runtime-environment.sh"', ':')
+    script = script.replace('    "$@"', """
+    echo "stage=$active_stage $*"
+    SECONDS=$((SECONDS + 2))
+    if [[ $active_stage == "$FAIL_STAGE" ]]; then return 17; fi""")
     result = subprocess.run(
-        [sys.executable, "-c", """
-import sys
-from pathlib import Path
-from af3_tui.backend.dsub import DsubSubmitter
-from af3_tui.backend.models import EntitySpec, EntityType, JobSpec
-from af3_tui.backend.store import JobStore
-
-submitter = DsubSubmitter(JobStore(root=Path(sys.argv[1])))
-submitter.dsub_bin = "dsub"
-submitter.djob_bin = "djob"
-spec = JobSpec(af3_version="bh", entities=[EntitySpec(entity_type=EntityType.PROTEIN, sequence="AC")])
-result = submitter.submit(spec)
-assert result.ok and result.dsub_job_id is None, result
-print(result.job_dir)
-""", str(jobs)],
-        env=env, capture_output=True, text=True, check=True, timeout=10,
+        ["bash"], input="module() { :; }\n" + script, cwd=tmp_path, text=True,
+        capture_output=True, env=dict(os.environ, FAIL_STAGE=failure, CCS_JOB_ID="1",
+            CCS_ALLOC_FILE="/dev/null", CCS_TASK_REPLICA="1", AF3_TUI_ROOT="/mock",
+            AF3_PYTHON_PREFIX="/mock/env"),
     )
-    job_dir = Path(result.stdout.strip())
-    submitter_exited.touch()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        meta = json.loads((job_dir / "meta.json").read_text())
-        if meta["status"] in {"completed", "failed", "submit_failed"}:
-            break
-        time.sleep(0.05)
-    log = (job_dir / "submission_worker.log").read_text()
-    assert meta["status"] == expected_status, log
-    assert meta["preparation_dsub_job_id"] == "12341"
-    assert meta["dsub_job_id"] == "12342"
-    summary = f"AF3 timing: search=12s inference=45s total=57s status={outcome}"
-    assert meta["timing_summary"] == summary
-    assert [line for line in log.splitlines() if line.startswith("AF3 timing:")] == [summary]
+    assert result.returncode == (17 if failure else 0), result
+    assert "stage=search" in result.stdout
+    assert ("stage=inference" in result.stdout) == (failure != "search")
+    summary, = [line for line in result.stdout.splitlines() if line.startswith("AF3 timing:")]
+    values = dict(item.split("=") for item in summary.split()[2:])
+    assert values["status"] == ("failed" if failure else "success")
+    search = int(values["search"][:-1])
+    assert search >= 2
+    if failure == "search":
+        assert values["inference"] == "-"
+        inference = 0
+    else:
+        inference = int(values["inference"][:-1])
+        assert inference >= 2
+    assert values["total"] == f"{search + inference}s"
 
 
 def test_history_refreshes_when_background_submission_fails(tmp_path, monkeypatch):
