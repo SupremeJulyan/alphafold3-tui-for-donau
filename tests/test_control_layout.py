@@ -69,4 +69,14 @@ def test_history_filters_align_with_application_css(tmp_path, monkeypatch):
                         screen.query_one('#history_status', Select), screen.query_one('#page_size', Select)]
             assert {widget.region.height for widget in controls} == {3}
             assert len({widget.region.y for widget in controls}) == 1
+            info = screen.query_one('#information_scroll')
+            assert not info.display
+            for status in ('running', 'completed', 'failed'):
+                screen._render_detail({'job_id': '1', 'status': status}, open_log=False)
+                await pilot.pause()
+                assert info.display == (status == 'completed')
+                if not info.display:
+                    log = screen.query_one('#detail').region.height
+                    header = screen.query_one('#status_panel').region.height
+                    assert abs(log - 0.8 * (header + log)) <= 1
     asyncio.run(check())

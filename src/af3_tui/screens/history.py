@@ -130,10 +130,13 @@ class HistoryScreen(Screen):
     #history_sidebar { width: 2fr; min-width: 42; }
     #job_list { width: 1fr; border: solid $primary; padding: 0 1; }
     #job_detail { width: 3fr; border: solid $primary; padding: 1; }
-    #status_panel { height: 15%; min-height: 5; }
+    #status_panel { height: 1fr; min-height: 3; }
+    HistoryScreen.completed-job #status_panel { height: 15%; min-height: 5; }
     #result { width: 1fr; height: 1fr; min-height: 3; border: solid $primary; padding: 0 1; }
-    #detail { height: 25%; border: solid $primary; }
-    #information_scroll { height: 1fr; border: solid $primary; }
+    #detail { height: 4fr; border: solid $primary; }
+    HistoryScreen.completed-job #detail { height: 25%; border: solid $primary; }
+    HistoryScreen.completed-job #information_scroll { display: block; }
+    #information_scroll { display: none; height: 1fr; border: solid $primary; }
     #information { height: auto; }
     #history_paging { height: auto; }
     .history_actions { height: auto; }
@@ -519,6 +522,7 @@ class HistoryScreen(Screen):
         self._detail_request = None
         self._information_cache.clear()
         self._detail_key = None
+        self.remove_class("completed-job")
         self._detail_text = message
         self.query_one("#btn_stop_job", Button).disabled = True
         self.query_one("#btn_export", Button).disabled = True
@@ -615,6 +619,7 @@ class HistoryScreen(Screen):
             str(meta.get("bh_log_dir") or ""),
         )
         if key != self._detail_key:
+            self.set_class(category == "completed", "completed-job")
             self._detail_key = key
             self._detail_request = None
             self._information_cache.clear()
