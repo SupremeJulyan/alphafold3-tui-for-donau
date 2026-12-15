@@ -14,8 +14,17 @@ parser = argparse.ArgumentParser(
     description="补齐项目中 eapp 组的读取、目录访问和已有程序的执行权限。"
 )
 parser.add_argument("--dry-run", action="store_true", help="只预览，不修改权限")
+parser.add_argument(
+    "path", nargs="?", default=sys.argv[1],
+    help="要递归更新权限的目录（默认：脚本所在目录；相对路径基于当前工作目录）",
+)
 args = parser.parse_args(sys.argv[2:])
-root = Path(sys.argv[1])
+try:
+    root = Path(args.path).resolve(strict=True)
+except (OSError, RuntimeError) as error:
+    parser.exit(1, f"错误：无法访问目标路径 {args.path}: {error}\n")
+if not root.is_dir():
+    parser.exit(1, f"错误：目标路径不是目录：{root}\n")
 try:
     gid = grp.getgrnam("eapp").gr_gid
 except KeyError:
@@ -62,7 +71,7 @@ for directory, dirs, files in os.walk(root, followlinks=False,
     for name in dirs + files:
         update(Path(directory) / name)
 
-# Parent directories are outside this project's scope: report blockers only.
+# Parent directories are outside the target directory's scope: report blockers only.
 for parent in root.parents:
     try:
         info = parent.stat()
