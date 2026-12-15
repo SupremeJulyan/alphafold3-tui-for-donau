@@ -1,5 +1,7 @@
 # af3-tui for Donau
 
+[中文使用指南：BH / HW 脚本提交与 af3-tui 安装使用](docs/af3-guide.md)
+
 An independent terminal client for submitting AlphaFold 3 jobs to Donau via
 `dsub`. It can import AlphaFold Server job JSON. 
 

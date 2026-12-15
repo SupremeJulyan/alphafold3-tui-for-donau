@@ -14,6 +14,8 @@ jobs/*/
 .DS_Store
 .submit_case_tmp.py
 docs/*
+!docs/af3-guide.md
+!docs/af3-shots/
 !docs/af3-input-json-fields.md
 example/
 resources/
